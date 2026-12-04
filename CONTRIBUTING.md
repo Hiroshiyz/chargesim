@@ -58,7 +58,19 @@ PR 說明需包含：
 - 實際執行過的檢查與結果。
 - 涉及 PRD、ADR 或業務規則變更時，列出需要維護者核准的決定。
 
-合併條件：CI 通過，且至少經過一次 review。
+### 合併規則
+
+`main` 受 GitHub rulesets 保護，以下規則由 GitHub 強制執行：
+
+- 不能直接 push 到 `main`，也不能 force push 或刪除 `main`；所有變更都必須透過 PR。
+- CI（`Format, lint and test`）必須通過，且 PR 分支必須跟上最新的 `main`，才能合併。
+- 只有維護者（repo admin）能合併 PR。其他協作者可以 push 自己的分支並開 PR，但不能合併。
+
+審查方式：
+
+- 其他人開的 PR：由維護者審查，同意後由維護者合併。
+- 維護者自己開的 PR：GitHub 不允許作者 approve 自己的 PR，CI 通過即可合併。
+- 多個 PR 有先後依賴時，依依賴順序合併；後合的 PR 先更新到最新的 `main`，等 CI 重跑通過再合併。
 
 ## 架構決策
 
