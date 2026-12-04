@@ -1,6 +1,6 @@
-mod charger;
 use chargesim::ocpp::boot_notification::{BootNotificationResponse, RegistrationStatus};
 use chargesim::ocpp::parser::parse_ocpp_response;
+
 fn main() {
     let response_json = r#"
     [
