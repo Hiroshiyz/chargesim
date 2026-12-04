@@ -1,2 +1,7 @@
 /target
-prd.md
+
+# 其他工具的本機 agent 設定；專案共用的 .AGENT.md、.agents/ 與 docs/ 納入版本控制。
+/AGENT.md
+/AGENTS.md
+/.agent/
+/.codex/
