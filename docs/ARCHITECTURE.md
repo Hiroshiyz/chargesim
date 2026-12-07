@@ -2,7 +2,7 @@
 
 本文件定義新增與修改功能時必須維持的責任邊界。產品需求見 [PRD](PRD.md)，協定規則見 [OCPP 規則](OCPP_RULES.md)，決策理由見 [ADR](adr/README.md)。
 
-本文件描述**目標架構**。現況以程式為準：目前只有同步的 OCPP codec 與 `Charger` 雛形，尚無 Tokio、WebSocket 或任何 Task。實作時不要把本文件描述的元件當成已存在。
+本文件描述**目標架構**，現況以程式為準。M1 已完成每樁狀態 Task、IO Task、supervisor、設定與控制 API；交易、持久化、`--speed` 與 TUI 尚未實作。
 
 ## 範圍
 
@@ -13,10 +13,10 @@
 
 | 層 | 責任 | 目標模組 | 現況 |
 | --- | --- | --- | --- |
-| Domain | connector 狀態機、交易、電量與功率計算、車輛模型。純邏輯，不依賴 Tokio 或網路 | `charger/`（狀態機部分）、`vehicle.rs`、`signing.rs` | `src/charger.rs` 雛形：5 種狀態、電量累加 |
+| Domain | connector 狀態機、交易、電量與功率計算、車輛模型。純邏輯，不依賴 Tokio 或網路 | `charger/`（狀態機部分）、`vehicle.rs`、`signing.rs` | `charger/connector.rs`（M1 狀態）；`charger.rs` 的電量累加仍是雛形 |
 | OCPP | 訊框與 payload 編解碼、格式驗證、action 模型。同步、無狀態 | `ocpp/` | `src/ocpp/`：codec 與 4 個 action 模型 |
-| Application | 每樁狀態 Task、supervisor、事件與命令路由、計時 | `charger/`（Task 部分）、`clock.rs` | 未實作 |
-| Infrastructure | WebSocket IO Task、state_file、設定載入、TUI、REST API、metrics、log | `transport/`、`state.rs`、`config.rs`、`tui/`、`api.rs`、`metrics.rs` | 未實作 |
+| Application | 每樁狀態 Task、supervisor、事件與命令路由、計時 | `charger/session.rs`（註冊與 CALL 排程，不做 IO）、`charger/actor.rs`（Task）、`supervisor.rs`、`clock.rs` |
+| Infrastructure | WebSocket IO Task、state_file、設定載入、TUI、REST API、metrics、log | `transport/`、`state.rs`、`config.rs`、`tui/`、`api.rs`、`web/`、`metrics.rs` | `transport/`、`config.rs`、`api.rs`、`web/` 已實作 |
 
 依賴方向：Infrastructure → Application → Domain／OCPP。Domain 不得 import Tokio、WebSocket 或 OCPP wire 型別以外的基礎設施；OCPP codec 不得改變業務狀態。跨層搬移檔案需在 PR 說明理由。
 

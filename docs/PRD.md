@@ -23,7 +23,7 @@ chargesim（一個 process = 一個場站） ──OCPP 1.6J / WebSocket──�
 | 主題 | 決策 |
 | --- | --- |
 | 語言 | Rust（edition 2024） |
-| 協定 | OCPP 1.6J（JSON over WebSocket），subprotocol `ocpp1.6`；Security Profile 0／1（TLS 組合待確認，見 §7） |
+| 協定 | OCPP 1.6J（JSON over WebSocket），subprotocol `ocpp1.6`；支援 `ws://` 與 `wss://`，先實作 `ws://`（認證方式待確認，見 §7） |
 | 範圍 | 一個 process = 一個場站；多場站 = 多個 process（[ADR-0002](adr/0002-station-scope-and-charger-independence.md)） |
 | 樁執行模型 | 每支樁一個狀態 Task 加一個 IO Task，以 Channel 溝通（[ADR-0001](adr/0001-charger-state-task-and-io-task.md)） |
 | 跨樁限制 | 同一 idTag 同時充電等跨樁限制交由 CSMS 判斷；模擬器把非 Accepted 的 idTagInfo（含 `ConcurrentTx`）視為授權失敗 |
@@ -35,12 +35,14 @@ chargesim（一個 process = 一個場站） ──OCPP 1.6J / WebSocket──�
 | 資料區隔 | 模擬物件使用 party_id `SIM`、ID 前綴 `SIM` |
 | Eichrecht | 模擬簽章電表值（OCMF，ECDSA secp256r1） |
 | 設定檔 | TOML |
-| UI | Ratatui 終端機介面 |
+| UI | CLI、網頁 3D 介面（[UI_SPEC](UI_SPEC.md)）、Ratatui 終端機介面 |
 | OCPP 實作 | 訊息層用 serde 自行實作，不使用現成 OCPP crate |
 
 ## 3. 模擬器規格
 
 ### 3.1 設定檔
+
+以下是完整目標格式。目前已支援的欄位見 [`station.example.toml`](../station.example.toml)；尚未實作的欄位會被視為未知欄位而拒絕，隨里程碑加入。
 
 ```toml
 [simulation]
@@ -48,6 +50,9 @@ seed = 42                        # 固定亂數，結果可重現
 csms_url = "ws://csms-test.example.com/ocpp"   # ws／wss 與認證組合待確認，見 §7
 ramp_up_per_second = 5
 state_file = "sim-state.json"    # 電表讀數、未結束交易、樁私鑰
+
+[api]
+listen = "127.0.0.1:8090"      # 網頁介面與控制 API
 
 [token_pool]
 path = "tokens.csv"
@@ -58,12 +63,27 @@ country_code = "TW"
 id = "TW-SIM-ST001"
 name = "模擬板橋站"
 coordinates = { lat = 25.0136, lng = 121.4627 }
-chargers = 10
-connectors_per_charger = 2
-connector_type = "IEC_62196_T2_COMBO"
-max_power_kw = 120
-heartbeat_interval = 300         # Boot 回覆前的預設值；Accepted 後以 CSMS 的 interval 為準
+heartbeat_interval = 300         # Accepted 的 interval 不是正數時使用；否則以 CSMS 為準
 meter_value_interval = 60
+
+# 每組規格相同的樁寫一段，可混搭 AC 與 DC
+[[station.chargers]]
+kind = "AC"
+count = 1
+connectors = 1
+connector_type = "IEC_62196_T1"
+max_power_kw = 7
+vendor = "ChargeSim"             # BootNotification 的廠牌與型號，各 20 字元以內
+model = "AC-7"
+
+[[station.chargers]]
+kind = "DC"
+count = 1
+connectors = 2
+connector_type = "IEC_62196_T1_COMBO"
+max_power_kw = 180
+vendor = "ChargeSim"
+model = "DC-180"
 
 [station.behavior]
 utilization = 0.4
@@ -85,7 +105,7 @@ SIM0000000001,rfid,,60
 APP-SIM-0001,app,,82
 ```
 
-- ID 規則：Charge Point ID = `{station_id}-CP{三位數}`，例：`TW-SIM-ST001-CP003`；Connector ID 從 1 開始。同一份設定檔永遠產生相同 ID。
+- ID 規則：Charge Point ID = `{station_id}-CP{三位數}`，例：`TW-SIM-ST001-CP003`；編號依設定順序跨組連續；Connector ID 從 1 開始。同一份設定檔永遠產生相同 ID。
 - 卡號池在啟動時載入為唯讀資料；每支樁依 seed 自行挑選卡號，不向其他樁借用或鎖定。不同樁可能抽到相同 idTag，是否允許同時充電由 CSMS 回覆決定。
 - 設定驗證失敗時，程式在建立任何連線前結束並指出錯誤欄位。
 
@@ -97,7 +117,9 @@ APP-SIM-0001,app,,82
 
 - 每則 CALL 等待 CALLRESULT／CALLERROR，逾時 30 秒；同一支樁同時只送一則 CALL。
 - MeterValues 至少包含 `Energy.Active.Import.Register`（Wh，遞增）、`Power.Active.Import`（W）、`SoC`（%）。
-- 斷線以指數退避重連：1s、2s、4s…，上限 60s，加 jitter。
+- 斷線以指數退避重連：1s、2s、4s…，上限 60s，加 jitter（隨機縮短最多 20%）。收到 CSMS 的訊息後，下次斷線重新從 1s 開始。
+- BootNotification 逾時、收到 CALLERROR、回覆不合法、等待中斷線，或 Pending／Rejected 的 interval 不是正數時，固定等 60 秒再重試，不限次數。
+- 已 Accepted 的樁只是重連時不重送 BootNotification，只補送有變化或未確認的 StatusNotification。
 
 ### 3.3 槍口狀態機（OCPP 1.6）
 
@@ -114,6 +136,7 @@ APP-SIM-0001,app,,82
 | Unavailable → Preparing | ChangeAvailability `Operative`，車輛仍插著槍；視同重新插槍，依啟動方式重新開始流程 |
 | Unavailable → Faulted → Unavailable | 停用期間故障與排除；排除後回到 Unavailable，不回 Available |
 
+- 故障與排除以整支樁為單位，同時通知 connector 0 與每支槍；排除後回到 Available，視同車輛已離開。
 - 用 Rust enum 表示，不合法的轉換在型別或 `match` 層被擋下。
 
 #### 可用性（Availability）
@@ -175,8 +198,9 @@ chargesim report --last
 ```
 
 - Ratatui TUI：上方場站資訊、左側樁列表、右側槍口狀態、下方事件 log；鍵盤 `p` 插槍、`u` 拔槍、`f` 故障、`d` 斷線、`q` 離開。
-- 控制 REST API（:8090）：`GET /chargers`、`GET /chargers/{id}`、`POST /chargers/{id}/connectors/{n}/plug`、`POST .../unplug`、`POST /chargers/{id}/fault`、`POST /chargers/{id}/disconnect`。
-- 同一台機器啟動多個 process 時，REST API port 需可由設定或參數指定（見 §7）。
+- 控制 REST API（:8090）：`GET /chargers`、`GET /chargers/{id}`、`POST /chargers/{id}/connectors/{n}/plug`、`POST .../unplug`、`POST /chargers/{id}/fault`、`POST /chargers/{id}/clear-fault`、`POST /chargers/{id}/disconnect`。
+- 網頁介面：`GET /` 顯示 3D 場站，使用同一組 REST API，外觀依 [UI_SPEC](UI_SPEC.md)。API 沒有登入機制，預設只監聽本機。
+- 同一台機器啟動多個 process 時，以 `[api] listen` 指定不同的 port。
 
 #### 時間加速（`--speed`）
 
@@ -214,7 +238,7 @@ src/
 tests/
 ```
 
-套件：tokio、tokio-tungstenite、serde、serde_json、toml、clap、ratatui、crossterm、axum、thiserror、anyhow、tracing、tracing-subscriber、rand、rand_chacha、p256、chrono、metrics、metrics-exporter-prometheus。新增清單外的 crate 需先說明理由並取得同意。
+套件：tokio、tokio-tungstenite、futures-util、serde、serde_json、toml、clap、ratatui、crossterm、axum、thiserror、anyhow、tracing、tracing-subscriber、rand、rand_chacha、p256、chrono、metrics、metrics-exporter-prometheus。新增清單外的 crate 需先說明理由並取得同意。
 
 執行模型：每支樁由一個狀態 Task 擁有狀態，另由一個 IO Task 擁有 WebSocket，兩者以 Channel 溝通；外部（CLI、TUI、REST API）透過 Channel 送 `ChargerCommand` 或快照查詢。理由見 [ADR-0001](adr/0001-charger-state-task-and-io-task.md)。
 
@@ -246,10 +270,10 @@ tests/
 
 | 主題 | 問題 | 影響 |
 | --- | --- | --- |
-| Security Profile | 測試 CSMS 使用 `ws://` 或 `wss://`？是否需要 Basic Auth？`wss://` 加 Basic Auth 屬 Profile 2，超出目前的 0／1 決策 | 連線、設定、M1 |
+| 連線認證 | 測試 CSMS 是否需要 Basic Auth？目前尚未實作；`wss://` 需選定 TLS 套件 | 連線、設定 |
 | 卡號來源 | eMSP 測試卡號以匯出檔案或 API 取得？ | tokens.csv 格式、M3 |
 | Eichrecht 公鑰 | 公鑰登錄在 CSMS、eMSP 或兩邊？`keys export` 輸出格式 | M3.5 |
 | state_file | 檔案結構、寫入頻率、原子寫入、壞檔處理；由誰寫入（單一寫入 Task 或每樁分檔） | 持久化、M3 |
-| 多 process | 同機多場站時 REST API port、state_file、log 檔的區隔方式 | M4 |
+| 多 process | 同機多場站時 state_file、log 檔的區隔方式 | M4 |
 | 交易訊息重試 | Start／Stop／交易 MeterValues 的重試次數與間隔（OCPP `TransactionMessageAttempts`／`TransactionMessageRetryInterval` 預設值） | M2、恢復 |
 | 關閉期限 | Ctrl+C 後 CSMS 不回覆時最多等待多久 | 關閉流程 |

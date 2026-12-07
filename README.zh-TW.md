@@ -8,7 +8,7 @@
 chargesim（一個 process = 一個場站） ──OCPP 1.6J / WebSocket──▶ CSMS
 ```
 
-> **狀態：開發初期。** 目前已完成 OCPP-J 訊息 codec 與四個訊息模型，並有測試。網路連線、每樁 runtime 與 CLI 尚未實作，見[里程碑](#里程碑)。
+> **狀態：開發初期。** 樁已經可以連線、註冊、送 Heartbeat 與回報槍口狀態，並能從 3D 網頁介面操作。充電交易尚未實作，見[里程碑](#里程碑)。
 
 ## 目標
 
@@ -16,7 +16,7 @@ chargesim（一個 process = 一個場站） ──OCPP 1.6J / WebSocket──�
 - 三種啟動方式：AutoCharge（`VID:` + 車輛 MAC）、RFID、App（`RemoteStartTransaction`）。
 - 電表讀數與未結束交易寫入檔案，重啟後接續累計，不歸零。
 - Eichrecht 簽章電表值（OCMF，ECDSA secp256r1）。
-- 透過終端機介面（Ratatui）與本機 REST API 操作模擬。
+- 透過 3D 網頁介面、終端機介面（Ratatui）與本機 REST API 操作模擬。
 - 結果可重現：固定 seed 會產生相同的 ID 與行為。
 
 ## 目前進度
@@ -25,10 +25,12 @@ chargesim（一個 process = 一個場站） ──OCPP 1.6J / WebSocket──�
 | --- | --- |
 | OCPP-J 訊框：CALL／CALLRESULT／CALLERROR 解析與序列化 | 已實作、有測試 |
 | 訊息模型：BootNotification、Heartbeat、StatusNotification、Authorize | 已實作、有測試 |
-| 槍口狀態機 | 雛形 |
-| WebSocket 連線、每樁 Task、重連 | 尚未實作 |
-| TOML 設定、卡號池、交易、MeterValues | 尚未實作 |
-| CLI、TUI、REST API | 尚未實作 |
+| `ws://` 連線、註冊、Heartbeat、狀態通知、重連 | 已實作、有測試 |
+| TOML 設定（可混搭 AC／DC）、`run` 指令 | 已實作、有測試 |
+| REST API 與 3D 網頁介面：插槍、拔槍、故障、斷線 | 已實作 |
+| `wss://`、Basic Auth | 尚未實作 |
+| 授權、交易、MeterValues、遠端指令 | 尚未實作 |
+| 終端機介面（TUI） | 尚未實作 |
 
 OCPP 1.6 全部 28 個 action 的狀態見 [docs/features/README.md](docs/features/README.md)。
 
@@ -39,10 +41,11 @@ OCPP 1.6 全部 28 個 action 的狀態見 [docs/features/README.md](docs/featur
 ```bash
 git clone https://github.com/Hiroshiyz/chargesim.git
 cd chargesim
-cargo build
-cargo test --workspace
-cargo run      # 目前的示範：解析一筆 BootNotification 回覆
+cargo run --example fake_csms                          # 終端機 1：本機假 CSMS
+cargo run -- run --config station.example.toml         # 終端機 2：模擬器
 ```
+
+用瀏覽器開啟 <http://127.0.0.1:8090> 就能看到 3D 網頁介面（three.js 由 CDN 載入，需要網路）。要連自己的 CSMS，複製 `station.example.toml` 並修改 `csms_url`。按 Ctrl+C 結束。
 
 取得特定版本（目前尚未發布任何版本；預計 M1 完成時發布 `v0.1.0`）：
 

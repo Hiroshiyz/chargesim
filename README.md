@@ -8,7 +8,7 @@ A charge point simulator written in Rust. It acts as the communication layer of 
 chargesim (one process = one station) ──OCPP 1.6J / WebSocket──▶ CSMS
 ```
 
-> **Status: early development.** The OCPP-J message codec and four message models are implemented and tested. Networking, the per-charger runtime, and the CLI are not implemented yet. See [Roadmap](#roadmap).
+> **Status: early development.** Chargers can connect, register, send heartbeats and report connector status, and can be controlled from a 3D web UI. Charging sessions are not implemented yet. See [Roadmap](#roadmap).
 
 ## Goals
 
@@ -16,7 +16,7 @@ chargesim (one process = one station) ──OCPP 1.6J / WebSocket──▶ CSMS
 - Three start modes: AutoCharge (`VID:` + vehicle MAC), RFID, and App (`RemoteStartTransaction`).
 - Persist meter readings and open transactions so restarts continue counting instead of resetting.
 - Signed meter values for Eichrecht (OCMF, ECDSA secp256r1).
-- Control the simulation from a terminal UI (Ratatui) and a local REST API.
+- Control the simulation from a 3D web UI, a terminal UI (Ratatui) and a local REST API.
 - Deterministic runs: a fixed seed reproduces the same IDs and behavior.
 
 ## What works today
@@ -25,10 +25,12 @@ chargesim (one process = one station) ──OCPP 1.6J / WebSocket──▶ CSMS
 | --- | --- |
 | OCPP-J framing: CALL / CALLRESULT / CALLERROR parse and serialize | Implemented, tested |
 | Message models: BootNotification, Heartbeat, StatusNotification, Authorize | Implemented, tested |
-| Connector state machine | Prototype |
-| WebSocket connection, per-charger tasks, reconnect | Not yet |
-| TOML config, token pool, transactions, MeterValues | Not yet |
-| CLI, TUI, REST API | Not yet |
+| `ws://` connection, registration, heartbeat, status, reconnect | Implemented, tested |
+| TOML config with mixed AC/DC chargers, `run` command | Implemented, tested |
+| REST API and 3D web UI: plug, unplug, fault, disconnect | Implemented |
+| `wss://`, Basic Auth | Not yet |
+| Authorization, transactions, MeterValues, remote commands | Not yet |
+| Terminal UI | Not yet |
 
 The full list of the 28 OCPP 1.6 actions and their status is in [docs/features/README.md](docs/features/README.md).
 
@@ -39,10 +41,11 @@ Requirements: Rust stable (edition 2024).
 ```bash
 git clone https://github.com/Hiroshiyz/chargesim.git
 cd chargesim
-cargo build
-cargo test --workspace
-cargo run      # current demo: parses a sample BootNotification response
+cargo run --example fake_csms                          # terminal 1: local fake CSMS
+cargo run -- run --config station.example.toml         # terminal 2: simulator
 ```
+
+Open <http://127.0.0.1:8090> for the 3D web UI (three.js is loaded from a CDN). To use your own CSMS, copy `station.example.toml` and change `csms_url`. Press Ctrl+C to stop.
 
 To get a specific release (no release has been published yet; `v0.1.0` is planned for M1):
 

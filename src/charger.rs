@@ -1,6 +1,11 @@
 use serde::de::{self, Deserialize, Deserializer, Visitor};
 use std::fmt;
 
+pub mod actor;
+pub mod connector;
+pub mod session;
+mod wire;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ChargeStatus {
     Available,

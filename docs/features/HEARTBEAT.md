@@ -4,7 +4,7 @@
 
 Profile：Core。CALL 方向：CP → CS。專案範圍：PRD 必要。本文件是實作與驗收依據草案，不代表 runtime 已完成；相容性補充項目須先確認啟用範圍。
 
-模型已實作／流程未實作。`src/ocpp/heartbeat.rs` 有 request／response、空物件與 Timestamp 驗證，並有 unit tests；`tests/ocpp_protocol.rs` 驗證泛型回覆解析。
+模型與流程已實作（`src/charger/session.rs`）。`src/ocpp/heartbeat.rs` 有 request／response、空物件與 Timestamp 驗證，並有 unit tests；`tests/ocpp_protocol.rs` 驗證泛型回覆解析。
 
 - Request 必須為 `{}`；Response 必填 `currentTime`，使用既有 `Timestamp`。
 - 未知欄位、null、非物件 request 及缺時區時間會被模型拒絕。
@@ -50,6 +50,6 @@ Accepted Boot 後由每樁 Task 啟用 Heartbeat，使用 Boot 回傳的 interva
 
 ## 實作前待決事項
 
-interval=0 的行為、其他 OCPP 流量是否延後 Heartbeat 與閒置時間計算方式；協定時鐘校正方式。
+其他 OCPP 流量是否延後 Heartbeat（目前不延後）。已決定：interval=0 使用設定檔的 `heartbeat_interval`；協定時鐘只記錄與 CSMS 的時間差。
 
 參考：[功能盤點與來源](README.md)、[PRD](../PRD.md) §3、[OCPP 規則](../OCPP_RULES.md)。完整 wire 欄位與 Profile 行為仍須以 [OCA OCPP 1.6 套件及勘誤](https://openchargealliance.org/download-ocpp/) 核對。

@@ -34,9 +34,9 @@ AI 只能實作有來源的業務決定。缺少充電、授權、離線交易�
 
 | Profile | 傳輸 | 充電樁認證 | 本專案 |
 | --- | --- | --- | --- |
-| 0 | `ws://` | 無 | 支援 |
-| 1 | `ws://` | HTTP Basic Auth（username = Charge Point ID，password = AuthorizationKey） | 支援 |
-| 2 | `wss://`（TLS，server 憑證） | HTTP Basic Auth | 待確認（PRD §7） |
+| 0 | `ws://` | 無 | 已實作 |
+| 1 | `ws://` | HTTP Basic Auth（username = Charge Point ID，password = AuthorizationKey） | 尚未實作 |
+| 2 | `wss://`（TLS，server 憑證） | HTTP Basic Auth | 預計支援 `wss://`，尚未實作 |
 | 3 | `wss://`（TLS，雙向憑證） | client 憑證 | 範圍外 |
 
 Profile 定義來自 OCPP 1.6 Security Whitepaper（須核對版本與細節）。紀錄與錯誤訊息不得包含 AuthorizationKey。
