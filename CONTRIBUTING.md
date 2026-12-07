@@ -2,6 +2,32 @@
 
 感謝參與 Charger Simulator 的開發。開始前請先讀 [PRD](docs/PRD.md)、[ARCHITECTURE](docs/ARCHITECTURE.md)、[CODING_STANDARDS](docs/CODING_STANDARDS.md) 與 [TESTING](docs/TESTING.md)。逐 action 的規格與驗收案例在 [docs/features/](docs/features/README.md)。
 
+## Fork 流程
+
+外部貢獻者沒有本 repo 的寫入權限，請透過 fork 提交修改：
+
+1. 在 GitHub 按 **Fork**，複製一份到自己的帳號。
+2. Clone 自己的 fork，並把本 repo 設為 `upstream`：
+
+   ```bash
+   git clone https://github.com/<your-account>/chargesim.git
+   cd chargesim
+   git remote add upstream https://github.com/Hiroshiyz/chargesim.git
+   ```
+
+3. 從最新的 `upstream/main` 開分支，完成後 push 到自己的 fork：
+
+   ```bash
+   git fetch upstream
+   git switch --no-track -c feat/heartbeat upstream/main
+   # 修改、commit
+   git push -u origin feat/heartbeat
+   ```
+
+4. 在 GitHub 對 `Hiroshiyz/chargesim` 的 `main` 開 PR。首次貢獻者的 CI 可能需要維護者核准後才會執行。
+
+維護者直接在本 repo 開分支，不需要 fork。
+
 ## 分支
 
 ```text
@@ -60,11 +86,12 @@ PR 說明需包含：
 
 ### 合併規則
 
-`main` 受 GitHub rulesets 保護，以下規則由 GitHub 強制執行：
+`main` 受 GitHub ruleset 保護，以下規則對所有人生效，包含維護者：
 
 - 不能直接 push 到 `main`，也不能 force push 或刪除 `main`；所有變更都必須透過 PR。
 - CI（`Format, lint and test`）必須通過，且 PR 分支必須跟上最新的 `main`，才能合併。
-- 只有維護者（repo admin）能合併 PR。其他協作者可以 push 自己的分支並開 PR，但不能合併。
+
+只有維護者能合併 PR，因為其他人沒有本 repo 的寫入權限。個人 repo 的 collaborator 具有寫入權限，也就能合併 PR，因此不把貢獻者加為 collaborator。
 
 審查方式：
 
