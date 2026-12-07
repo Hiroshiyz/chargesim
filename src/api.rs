@@ -1,45 +1,61 @@
-//! 控制 REST API 與網頁介面（PRD §3.7）。
+//! 控制 REST API 與網頁控制台（PRD §3.7）。
 use std::sync::Arc;
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::header::{CONTENT_TYPE, HOST, ORIGIN};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::charger::actor::{ChargerCommand, ControlError, Snapshot};
-use crate::config::PowerKind;
-use crate::supervisor::Charger;
+use crate::config::{ChargerGroup, PowerKind};
+use crate::ocpp_log::Entry;
+use crate::supervisor::{AddError, Charger, Station};
 
-type Chargers = Arc<[Charger]>;
+const MAX_LOG_ROWS: usize = 200;
+
+type Shared = State<Arc<Station>>;
 
 #[derive(Debug, Serialize)]
-struct ChargerView<'a> {
-    id: &'a str,
+struct ChargerView {
+    id: String,
+    url: String,
     kind: PowerKind,
-    connector_type: &'a str,
+    connector_type: String,
     max_power_kw: f64,
+    vendor: String,
+    model: String,
     #[serde(flatten)]
     snapshot: Snapshot,
 }
 
-impl<'a> From<&'a Charger> for ChargerView<'a> {
-    fn from(charger: &'a Charger) -> Self {
+impl From<Charger> for ChargerView {
+    fn from(charger: Charger) -> Self {
         Self {
-            id: &charger.id,
-            kind: charger.spec.kind,
-            connector_type: &charger.spec.connector_type,
-            max_power_kw: charger.spec.max_power_kw,
             snapshot: charger.handle.snapshot(),
+            id: charger.id,
+            url: charger.url,
+            kind: charger.spec.kind,
+            connector_type: charger.spec.connector_type,
+            max_power_kw: charger.spec.max_power_kw,
+            vendor: charger.spec.vendor,
+            model: charger.spec.model,
         }
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct LogFilter {
+    charger: Option<String>,
+}
+
 enum ApiError {
     UnknownCharger,
+    UnknownCommand,
+    Add(AddError),
     Control(ControlError),
 }
 
@@ -47,6 +63,9 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             Self::UnknownCharger => (StatusCode::NOT_FOUND, "找不到這支樁".to_owned()),
+            Self::UnknownCommand => (StatusCode::NOT_FOUND, "沒有這個命令".to_owned()),
+            Self::Add(error @ AddError::Invalid(_)) => (StatusCode::BAD_REQUEST, error.to_string()),
+            Self::Add(error) => (StatusCode::CONFLICT, error.to_string()),
             Self::Control(error @ ControlError::Stopped) => {
                 (StatusCode::SERVICE_UNAVAILABLE, error.to_string())
             }
@@ -56,31 +75,21 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// 建立 API 與網頁介面的路由。
-pub fn router(chargers: Chargers) -> Router {
+/// 建立 API 與網頁控制台的路由。
+pub fn router(station: Arc<Station>) -> Router {
     Router::new()
+        .route("/", get(page))
+        .route("/console.js", get(script))
+        .route("/chargers", get(list).post(create))
+        .route("/chargers/{id}", get(show).delete(remove))
+        .route("/chargers/{id}/{command}", post(charger_command))
         .route(
-            "/",
-            get(|| async { Html(include_str!("../web/index.html")) }),
+            "/chargers/{id}/connectors/{connector}/{command}",
+            post(connector_command),
         )
-        .route(
-            "/scene.js",
-            get(|| async {
-                (
-                    [(CONTENT_TYPE, "text/javascript")],
-                    include_str!("../web/scene.js"),
-                )
-            }),
-        )
-        .route("/chargers", get(list))
-        .route("/chargers/{id}", get(show))
-        .route("/chargers/{id}/connectors/{connector}/plug", post(plug))
-        .route("/chargers/{id}/connectors/{connector}/unplug", post(unplug))
-        .route("/chargers/{id}/fault", post(fault))
-        .route("/chargers/{id}/clear-fault", post(clear_fault))
-        .route("/chargers/{id}/disconnect", post(disconnect))
+        .route("/logs", get(logs))
         .layer(middleware::from_fn(same_origin))
-        .with_state(chargers)
+        .with_state(station)
 }
 
 /// API 沒有登入機制，因此拒絕其他網站透過使用者的瀏覽器送來的請求。
@@ -92,7 +101,7 @@ async fn same_origin(request: Request, next: Next) -> Response {
     }
 }
 
-/// 瀏覽器跨網站送 POST 時一定會帶 Origin；curl 等工具沒有 Origin，可以放行。
+/// 瀏覽器跨網站送出會修改資料的請求時一定會帶 Origin；curl 等工具沒有 Origin，可以放行。
 fn is_same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(ORIGIN) else {
         return true;
@@ -101,72 +110,89 @@ fn is_same_origin(headers: &HeaderMap) -> bool {
     host.is_some() && origin.as_bytes().strip_prefix(b"http://") == host
 }
 
-fn find<'a>(chargers: &'a [Charger], id: &str) -> Result<&'a Charger, ApiError> {
-    chargers
-        .iter()
-        .find(|charger| charger.id == id)
-        .ok_or(ApiError::UnknownCharger)
+async fn page() -> Html<&'static str> {
+    Html(include_str!("../web/index.html"))
 }
 
-async fn send(
-    chargers: &[Charger],
-    id: &str,
-    command: ChargerCommand,
-) -> Result<StatusCode, ApiError> {
-    let charger = find(chargers, id)?;
-    charger
-        .handle
-        .send(command)
-        .await
-        .map_err(ApiError::Control)?;
-    Ok(StatusCode::NO_CONTENT)
+async fn script() -> impl IntoResponse {
+    (
+        [(CONTENT_TYPE, "text/javascript")],
+        include_str!("../web/console.js"),
+    )
 }
 
-async fn list(State(chargers): State<Chargers>) -> Response {
-    let views: Vec<_> = chargers.iter().map(ChargerView::from).collect();
-    Json(views).into_response()
+async fn list(State(station): Shared) -> Json<Vec<ChargerView>> {
+    let chargers = station.chargers();
+    Json(chargers.into_iter().map(ChargerView::from).collect())
 }
 
 async fn show(
-    State(chargers): State<Chargers>,
+    State(station): Shared,
     Path(id): Path<String>,
-) -> Result<Response, ApiError> {
-    Ok(Json(ChargerView::from(find(&chargers, &id)?)).into_response())
+) -> Result<Json<ChargerView>, ApiError> {
+    let charger = station.find(&id).ok_or(ApiError::UnknownCharger)?;
+    Ok(Json(charger.into()))
 }
 
-async fn plug(
-    State(chargers): State<Chargers>,
-    Path((id, connector)): Path<(String, usize)>,
-) -> Result<StatusCode, ApiError> {
-    send(&chargers, &id, ChargerCommand::Plug(connector)).await
+async fn create(
+    State(station): Shared,
+    Json(group): Json<ChargerGroup>,
+) -> Result<(StatusCode, Json<Vec<String>>), ApiError> {
+    let ids = station.add(&group).await.map_err(ApiError::Add)?;
+    Ok((StatusCode::CREATED, Json(ids)))
 }
 
-async fn unplug(
-    State(chargers): State<Chargers>,
-    Path((id, connector)): Path<(String, usize)>,
-) -> Result<StatusCode, ApiError> {
-    send(&chargers, &id, ChargerCommand::Unplug(connector)).await
+async fn remove(State(station): Shared, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    if station.remove(&id).await {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::UnknownCharger)
+    }
 }
 
-async fn fault(
-    State(chargers): State<Chargers>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    send(&chargers, &id, ChargerCommand::Fault).await
+async fn logs(State(station): Shared, Query(filter): Query<LogFilter>) -> Json<Vec<Entry>> {
+    Json(station.log.recent(filter.charger.as_deref(), MAX_LOG_ROWS))
 }
 
-async fn clear_fault(
-    State(chargers): State<Chargers>,
-    Path(id): Path<String>,
+/// 整支樁的命令。
+async fn charger_command(
+    State(station): Shared,
+    Path((id, command)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    send(&chargers, &id, ChargerCommand::ClearFault).await
+    let command = match command.as_str() {
+        "fault" => ChargerCommand::Fault,
+        "clear-fault" => ChargerCommand::ClearFault,
+        "disconnect" => ChargerCommand::Disconnect,
+        "connect" => ChargerCommand::Connect,
+        _ => return Err(ApiError::UnknownCommand),
+    };
+    send(&station, &id, command).await
 }
 
-async fn disconnect(
-    State(chargers): State<Chargers>,
-    Path(id): Path<String>,
+/// 單一槍口的命令。
+async fn connector_command(
+    State(station): Shared,
+    Path((id, connector, command)): Path<(String, usize, String)>,
 ) -> Result<StatusCode, ApiError> {
-    send(&chargers, &id, ChargerCommand::Disconnect).await
+    let command = match command.as_str() {
+        "plug" => ChargerCommand::Plug(connector),
+        "unplug" => ChargerCommand::Unplug(connector),
+        "fault" => ChargerCommand::FaultConnector(connector),
+        "clear-fault" => ChargerCommand::ClearConnectorFault(connector),
+        _ => return Err(ApiError::UnknownCommand),
+    };
+    send(&station, &id, command).await
+}
+
+async fn send(
+    station: &Station,
+    id: &str,
+    command: ChargerCommand,
+) -> Result<StatusCode, ApiError> {
+    let charger = station.find(id).ok_or(ApiError::UnknownCharger)?;
+    let result = charger.handle.send(command).await;
+    result.map_err(ApiError::Control)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

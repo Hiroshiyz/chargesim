@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 
 /// PRD §3.6：單一場站的樁數上限。
-const MAX_CHARGERS: usize = 50;
+pub const MAX_CHARGERS: usize = 50;
 /// OCPP 1.6 BootNotification 的廠牌與型號長度上限。
 const MAX_NAME_CHARS: usize = 20;
 
@@ -115,15 +115,6 @@ impl Simulation {
 }
 
 impl Station {
-    /// 依設定順序列出每支樁的 Charge Point ID 與規格；同一份設定永遠產生相同 ID。
-    pub fn charge_points(&self) -> impl Iterator<Item = (String, &ChargerGroup)> {
-        self.chargers
-            .iter()
-            .flat_map(|group| std::iter::repeat_n(group, group.count))
-            .zip(1..)
-            .map(|(group, number)| (format!("{}-CP{number:03}", self.id), group))
-    }
-
     fn validate(&self) -> Result<(), ConfigError> {
         let valid_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
         check(
@@ -152,7 +143,11 @@ impl Station {
 }
 
 impl ChargerGroup {
-    fn validate(&self) -> Result<(), ConfigError> {
+    /// 檢查單一組的欄位；場站總數由呼叫端檢查。
+    ///
+    /// # Errors
+    /// 欄位值超出範圍。
+    pub fn validate(&self) -> Result<(), ConfigError> {
         let valid_name = |name: &str| (1..=MAX_NAME_CHARS).contains(&name.chars().count());
         check(self.count > 0, "station.chargers.count", "必須大於 0")?;
         check(
@@ -193,20 +188,10 @@ mod tests {
     const EXAMPLE: &str = include_str!("../station.example.toml");
 
     #[test]
-    fn example_mixes_ac_and_dc_with_stable_ids() -> Result<(), ConfigError> {
+    fn example_mixes_ac_and_dc() -> Result<(), ConfigError> {
         let config = Config::parse(EXAMPLE)?;
-        let chargers: Vec<_> = config
-            .station
-            .charge_points()
-            .map(|(id, group)| (id, group.kind, group.connectors))
-            .collect();
-        assert_eq!(
-            chargers,
-            [
-                ("TW-SIM-ST001-CP001".to_owned(), PowerKind::Ac, 1),
-                ("TW-SIM-ST001-CP002".to_owned(), PowerKind::Dc, 2),
-            ]
-        );
+        let kinds: Vec<_> = config.station.chargers.iter().map(|g| g.kind).collect();
+        assert_eq!(kinds, [PowerKind::Ac, PowerKind::Dc]);
         Ok(())
     }
 

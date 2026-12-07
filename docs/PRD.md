@@ -35,7 +35,7 @@ chargesim（一個 process = 一個場站） ──OCPP 1.6J / WebSocket──�
 | 資料區隔 | 模擬物件使用 party_id `SIM`、ID 前綴 `SIM` |
 | Eichrecht | 模擬簽章電表值（OCMF，ECDSA secp256r1） |
 | 設定檔 | TOML |
-| UI | CLI、網頁 3D 介面（[UI_SPEC](UI_SPEC.md)）、Ratatui 終端機介面 |
+| UI | CLI、網頁控制台（[UI_SPEC](UI_SPEC.md)）、Ratatui 終端機介面 |
 | OCPP 實作 | 訊息層用 serde 自行實作，不使用現成 OCPP crate |
 
 ## 3. 模擬器規格
@@ -136,7 +136,7 @@ APP-SIM-0001,app,,82
 | Unavailable → Preparing | ChangeAvailability `Operative`，車輛仍插著槍；視同重新插槍，依啟動方式重新開始流程 |
 | Unavailable → Faulted → Unavailable | 停用期間故障與排除；排除後回到 Unavailable，不回 Available |
 
-- 故障與排除以整支樁為單位，同時通知 connector 0 與每支槍；排除後回到 Available，視同車輛已離開。
+- 整樁故障（緊急停止）同時影響 connector 0 與每支槍，只能整樁排除；單槍故障只影響該槍。排除後回到 Available，視同車輛已離開。
 - 用 Rust enum 表示，不合法的轉換在型別或 `match` 層被擋下。
 
 #### 可用性（Availability）
@@ -183,7 +183,7 @@ APP-SIM-0001,app,,82
 - 啟動時對上次未結束的交易補送 StopTransaction（reason = Reboot）。
 - Ctrl+C 時先結束所有進行中交易，再關閉連線。
 - 預設上限 50 支樁；大規模壓測只在獨立環境進行。
-- 模擬器不提供刪除功能。
+- 模擬器不刪除 CSMS 的資料。控制台的「刪除」只移除執行中的模擬樁，不寫回設定檔。
 
 ### 3.7 介面
 
@@ -198,8 +198,8 @@ chargesim report --last
 ```
 
 - Ratatui TUI：上方場站資訊、左側樁列表、右側槍口狀態、下方事件 log；鍵盤 `p` 插槍、`u` 拔槍、`f` 故障、`d` 斷線、`q` 離開。
-- 控制 REST API（:8090）：`GET /chargers`、`GET /chargers/{id}`、`POST /chargers/{id}/connectors/{n}/plug`、`POST .../unplug`、`POST /chargers/{id}/fault`、`POST /chargers/{id}/clear-fault`、`POST /chargers/{id}/disconnect`。
-- 網頁介面：`GET /` 顯示 3D 場站，使用同一組 REST API，外觀依 [UI_SPEC](UI_SPEC.md)。API 沒有登入機制，預設只監聽本機。
+- 控制 REST API（:8090）：查詢、新增、移除樁，插拔槍、故障、斷線與恢復，以及 OCPP 訊息紀錄。路徑見 [UI_SPEC](UI_SPEC.md) §5。
+- 網頁介面：`GET /` 顯示工程測試控制台，使用同一組 REST API，規格見 [UI_SPEC](UI_SPEC.md)。API 沒有登入機制，預設只監聽本機。
 - 同一台機器啟動多個 process 時，以 `[api] listen` 指定不同的 port。
 
 #### 時間加速（`--speed`）

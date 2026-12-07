@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use chargesim::charger::actor::{ChargerCommand, ChargerHandle};
 use chargesim::config::Config;
-use chargesim::supervisor::{self, StationRuntime};
+use chargesim::supervisor::{AddError, Station};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
@@ -27,9 +27,7 @@ struct Peer {
 
 impl FakeCsms {
     /// 啟動假 CSMS 與一個含 `count` 支單槍樁的場站。
-    async fn with_station(
-        count: usize,
-    ) -> Result<(Self, StationRuntime), Box<dyn std::error::Error>> {
+    async fn with_station(count: usize) -> Result<(Self, Station), Box<dyn std::error::Error>> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let config = Config::parse(&format!(
             r#"
@@ -51,7 +49,7 @@ impl FakeCsms {
             "#,
             listener.local_addr()?
         ))?;
-        let station = supervisor::start(&config).await;
+        let station = Station::start(config).await?;
         Ok((Self(listener), station))
     }
 
@@ -116,8 +114,8 @@ impl Peer {
     }
 }
 
-fn handle(station: &StationRuntime, index: usize) -> ChargerHandle {
-    station.chargers[index].handle.clone()
+fn handle(station: &Station, index: usize) -> ChargerHandle {
+    station.chargers()[index].handle.clone()
 }
 
 /// CL-01、BN-01、BN-09、SN-01、CL-05：上線、插槍、斷線期間拔槍、重連補送、關閉。
@@ -139,6 +137,9 @@ async fn charger_registers_reconnects_and_shuts_down() -> TestResult {
         .is_some_and(|message| message.is_ok())
     {}
     charger.send(ChargerCommand::Unplug(1)).await?;
+    let early = timeout(Duration::from_millis(1500), csms.0.accept()).await;
+    assert!(early.is_err(), "恢復網路前不可重連");
+    charger.send(ChargerCommand::Connect).await?;
     let mut peer = csms.accept(Some("ocpp1.6")).await?;
     // 第一筆就是狀態通知，證明沒有重送 BootNotification。
     peer.expect_status("Available").await?;
@@ -184,6 +185,31 @@ async fn chargers_are_isolated() -> TestResult {
     handle(&station, 1).send(ChargerCommand::Plug(1)).await?;
     second.expect_status("Preparing").await?;
     assert!(handle(&station, 1).snapshot().connected);
+    station.shutdown().await;
+    Ok(())
+}
+
+/// 刪除後斷線，再新增時沿用空出的編號；超過上限時不新增。
+#[tokio::test]
+async fn chargers_can_be_removed_and_added() -> TestResult {
+    let (csms, station) = FakeCsms::with_station(2).await?;
+    let mut spec = station.chargers()[0].spec.clone();
+    let mut first = csms.accept(Some("ocpp1.6")).await?;
+    let _second = csms.accept(Some("ocpp1.6")).await?;
+    assert_eq!(first.path, "/ocpp/SIM-CP001");
+
+    assert!(station.remove("SIM-CP001").await);
+    assert!(!station.remove("SIM-CP001").await);
+    while timeout(LIMIT, first.socket.next())
+        .await?
+        .is_some_and(|message| message.is_ok())
+    {}
+
+    spec.count = 2;
+    assert_eq!(station.add(&spec).await?, ["SIM-CP001", "SIM-CP003"]);
+    spec.count = 48;
+    assert!(matches!(station.add(&spec).await, Err(AddError::Full)));
+    assert_eq!(station.chargers().len(), 3);
     station.shutdown().await;
     Ok(())
 }

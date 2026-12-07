@@ -3,192 +3,121 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>chargesim 充電站</title>
+<title>chargesim | Simulator Console</title>
 <link rel="icon" href="data:,">
 <style>
-:root{color-scheme:light dark;--bg:light-dark(#eef1f5,#0c111b);--ink:light-dark(#121722,#e8edf5);--mute:light-dark(#5b6576,#93a0b4);--card:light-dark(#fff,#141b28);--line:light-dark(#d6dce5,#263043);--acc:#1f66d6}
+:root{color-scheme:dark;--line:#28364b;--mute:#94a5be}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Noto Sans TC",system-ui,sans-serif}
-main{max-width:1240px;margin:0 auto;padding:20px max(4vw,16px) 40px}
-h1{font-size:clamp(22px,3vw,30px);margin:0 0 12px}
-h2{font-size:18px;margin:0;overflow-wrap:anywhere}
-.fig{position:relative;height:clamp(380px,62vh,680px);border-radius:14px;overflow:hidden;background:#fff;border:1px solid var(--line)}
-.fig canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
-.fig .msg{position:absolute;inset:0;display:grid;place-items:center;color:#5b6576}
-.lbl{position:absolute;left:0;top:0;pointer-events:none;font-size:13px;line-height:1.2;color:#eaeaea;background:rgba(18,18,18,.88);border:1px solid #4a4a4a;padding:4px 8px;border-radius:6px;white-space:nowrap}
-.lbl::after{content:"";position:absolute;left:50%;bottom:-11px;width:1px;height:10px;background:#7a7a7a}
-.hide .lbl{display:none!important}
-.bar,.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.bar{padding:14px 0}
-button{font:inherit;font-size:15px;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
-button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#fff}
-button:disabled{opacity:.45;cursor:not-allowed}
-button:focus-visible{outline:3px solid #5c9dff;outline-offset:2px}
-#notice{min-height:24px;margin:0 0 8px;color:light-dark(#b42318,#ff9b8f)}
-#chargers{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr));gap:16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;display:grid;gap:12px;align-content:start}
-.sub{color:var(--mute);font-size:14px;margin:2px 0 0}
-.row .name{flex:1}
-.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px}
+[hidden]{display:none!important}
+body{margin:0;background:#0c111b;color:#e6edf7;font:15px/1.5 "Noto Sans TC",system-ui,sans-serif}
+h1,h2,h3,p,dl,dd{margin:0}h1{font-size:22px}h2{font-size:17px;overflow-wrap:anywhere}h3{font-size:15px}
+small,.muted,dt{color:var(--mute);font-size:13px}
+button,input,select{font:inherit;min-height:40px;color:inherit;border:1px solid #34435b;border-radius:7px}
+button{cursor:pointer;background:#202c40;padding:6px 12px}
+button:hover:enabled{background:#30425e}
+button:disabled{opacity:.4;cursor:not-allowed}
+:focus-visible{outline:2px solid #75aaff;outline-offset:2px}
+.primary{background:#2563eb;border-color:#2563eb}
+.danger{color:#ff9c9c}
+input,select{width:100%;background:#0e1726;padding:6px 10px}
+label{display:grid;gap:4px;color:#a9b8ce}
+.green{color:#4adea5}.blue{color:#75aaff}.red{color:#ff8585}.yellow{color:#f5c46b}.gray{color:var(--mute)}
+header{border-bottom:1px solid var(--line);background:#111927;padding:14px 24px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+header strong{font-size:20px}
+.shell{display:grid;grid-template-columns:180px 1fr;min-height:calc(100vh - 60px)}
+nav{background:#111927;border-right:1px solid var(--line);padding:16px 12px;display:flex;flex-direction:column;gap:6px}
+nav button{text-align:left;background:none;border-color:transparent;white-space:nowrap}
+[aria-current=page],[aria-pressed=true]{background:#233653!important;color:#9cc0ff;border-color:#4b79bf!important}
+main{padding:24px}
+.row,.actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.row{justify-content:space-between}
+.actions{margin-top:12px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0}
+.panel,.stats>div{background:#151e2d;border:1px solid var(--line);border-radius:10px;padding:16px}
+.stats b{display:block;font-size:26px}
+.workspace{display:grid;grid-template-columns:minmax(260px,.8fr) minmax(0,1.5fr);gap:14px;align-items:start}
+#list{display:grid;gap:8px;margin-top:12px;max-height:70vh;overflow:auto;padding:3px}
+.device{text-align:left;background:#101827;padding:12px;overflow-wrap:anywhere}
+.device small{display:block}
+.box{border:1px solid #30405a;background:#101827;border-radius:9px;padding:14px;margin-top:12px}
+.info{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:14px}
+.info dd{overflow-wrap:anywhere}
+.form{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}
+.notice{padding:10px 12px;background:#1c2b40;border-radius:6px;margin-top:12px;color:#adc3e5}
+#error{background:#3b1d24;color:#ffb3b3}
+details{border-bottom:1px solid var(--line);padding:8px 0;font:13px/1.5 ui-monospace,monospace}
+summary{cursor:pointer;overflow-wrap:anywhere}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;color:#b9c8de}
+dialog{background:#151e2d;color:inherit;border:1px solid #34435b;border-radius:12px;width:min(520px,95vw);padding:22px}
+dialog::backdrop{background:#0009}
+@media(max-width:950px){.shell{grid-template-columns:1fr;align-content:start}nav{flex-direction:row;overflow:auto;border-right:0}.workspace{grid-template-columns:1fr}#list{max-height:40vh}.stats{grid-template-columns:1fr 1fr}main{padding:14px}}
+@media(max-width:480px){.form{grid-template-columns:1fr}header{padding:12px 14px}}
 </style>
 </head>
 <body>
-<main>
-  <h1>chargesim 充電站</h1>
-  <div class="fig" id="fig"><div class="msg">正在載入 3D 場景…</div></div>
-  <div class="bar">
-    <div class="row" role="group" aria-label="視角">
-      <button data-view="all" aria-pressed="true">總覽</button>
-      <button data-view="AC" aria-pressed="false">AC 樁</button>
-      <button data-view="DC" aria-pressed="false">DC 樁</button>
+<header><div><strong>⚡ chargesim</strong> <small>Simulator Console</small></div><small>OCPP 1.6J</small></header>
+<div class="shell">
+  <nav aria-label="主選單">
+    <button data-page="chargers">充電樁</button>
+    <button data-page="transactions">交易監控</button>
+    <button data-page="logs">OCPP Logs</button>
+    <button data-page="batch">情境測試</button>
+  </nav>
+  <main>
+    <div class="row"><h1 id="heading"></h1><button class="primary" id="add">＋ 新增充電樁</button></div>
+    <p id="error" class="notice" role="alert" hidden></p>
+    <div id="stats" class="stats"></div>
+
+    <div data-view="chargers" class="workspace">
+      <section class="panel" aria-label="設備列表">
+        <input id="search" type="search" placeholder="搜尋樁號、類型或狀態" aria-label="搜尋充電樁">
+        <div id="list"></div>
+      </section>
+      <section class="panel" id="detail" aria-label="設備詳情"></section>
     </div>
-    <button id="labels" aria-pressed="true">部件標註</button>
-  </div>
-  <p id="notice" role="status"></p>
-  <section id="chargers" aria-label="充電樁"></section>
-</main>
-<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js" integrity="sha384-vV17nr/rMaJqmeZkFUzXLpHdQ+ME5QHKdydaqqN+3Ga39RJlNrTatJxHwGV4ml2C" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js" integrity="sha384-I0DMsfimAPIqWT8lF+oA997gRgdUi3jhidoTq3fN0zmn35smXZukD01FLnsPRU9i" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/geometries/RoundedBoxGeometry.js" integrity="sha384-EaVrsT3xCq/z7jaO1D8J5q+KotYHdHYt5FzpSzPgqJ0bLYtQz1nbTXowXiA3Mleu" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/environments/RoomEnvironment.js" integrity="sha384-NG9Vjao8FDKsRPhzsQGvMRSCrkgzJlysZlYZ69P52mH1tEpkurCHq0M8jbSP7/gl" crossorigin="anonymous"></script>
-<script src="/scene.js"></script>
-<script>
-'use strict';
-const STATUS = {
-  Available: ['可使用', 'idle'], Preparing: ['已插槍', 'plugged'], Charging: ['充電中', 'charging'],
-  SuspendedEV: ['車輛暫停', 'plugged'], SuspendedEVSE: ['樁端暫停', 'plugged'], Finishing: ['請拔槍', 'done'],
-  Reserved: ['已預約', 'reserved'], Unavailable: ['停用', 'offline'], Faulted: ['故障', 'fault'],
-};
-const REGISTRATION = { Unregistered: '等待註冊', Pending: '等待 CSMS 核准', Rejected: 'CSMS 拒絕註冊', Accepted: '已上線' };
-const COLOR = { idle: '#16c172', plugged: '#1e6bff', charging: '#1e6bff', done: '#16c172', reserved: '#f5b400', fault: '#ef2b2b', offline: '#8a94a3' };
-// 一支樁有多把槍時，整支樁的燈號取最需要注意的狀態。
-const PRIORITY = ['fault', 'charging', 'done', 'plugged', 'reserved', 'idle', 'offline'];
 
-const $ = (id) => document.getElementById(id);
-const selected = { AC: null, DC: null };
-let chargers = [], rendered = '';
+    <section data-view="transactions" class="panel" hidden>
+      <h2>進行中交易</h2>
+      <p class="notice">授權與充電交易在 M2 實作，目前不會產生交易。</p>
+    </section>
 
-const online = (c) => c.connected && c.registration === 'Accepted';
-const link = (c) => c.connected ? REGISTRATION[c.registration] : '離線';
+    <section data-view="logs" class="panel" hidden>
+      <div class="form">
+        <label>充電樁<select id="logCharger"></select></label>
+        <label>Action 或 Message ID<input id="logText" type="search" placeholder="例如 Heartbeat"></label>
+      </div>
+      <small>最近 200 筆，idTag 與認證金鑰已遮罩。TX 是樁送出，RX 是樁收到。</small>
+      <div id="logs"></div>
+    </section>
 
-function visual(c) {
-  if (!c) return { state: 'offline', title: '未設定', power: '', lines: [] };
-  const states = c.connectors.map((s) => STATUS[s][1]);
-  const state = online(c) || c.status === 'Faulted' ? PRIORITY.find((s) => states.includes(s)) : 'offline';
-  return {
-    state,
-    title: online(c) ? '' : link(c),
-    power: `${c.kind} ${c.max_power_kw} kW`,
-    lines: c.connectors.map((s, i) => `${i + 1} 號槍：${STATUS[s][0]}`),
-  };
-}
+    <section data-view="batch" class="panel" hidden>
+      <h2>全部充電樁</h2>
+      <div class="actions">
+        <button id="offAll">全部模擬斷線</button>
+        <button id="onAll">全部恢復連線</button>
+      </div>
+      <p class="notice">要批次建立，請用「新增充電樁」並填入數量。一個場站最多 50 支。</p>
+    </section>
+  </main>
+</div>
 
-async function post(path) {
-  try {
-    const response = await fetch(path, { method: 'POST' });
-    $('notice').textContent = response.ok ? '' : await response.text();
-  } catch {
-    $('notice').textContent = '模擬器沒有回應';
-  }
-  await refresh();
-}
-
-function element(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children);
-  return node;
-}
-
-function button(key, label, action, disabled = false) {
-  const node = element('button', { textContent: label, onclick: action, disabled });
-  node.dataset.key = key;
-  return node;
-}
-
-function connectorRow(c, status, number) {
-  const path = `/chargers/${encodeURIComponent(c.id)}/connectors/${number}`;
-  const dot = element('i', { className: 'dot' });
-  dot.style.background = COLOR[STATUS[status][1]];
-  return element('div', { className: 'row' },
-    element('span', { className: 'name' }, dot, `${number} 號槍：${STATUS[status][0]}`),
-    button(`${path}/plug`, '插槍', () => post(`${path}/plug`), status !== 'Available'),
-    button(`${path}/unplug`, '拔槍', () => post(`${path}/unplug`), status !== 'Preparing'));
-}
-
-function card(c) {
-  const path = `/chargers/${encodeURIComponent(c.id)}`;
-  const faulted = c.status === 'Faulted';
-  const show = button(`${path}/show`, '在 3D 顯示', () => { selected[c.kind] = c.id; setView(c.kind); render(); });
-  show.setAttribute('aria-pressed', selected[c.kind] === c.id);
-  return element('article', { className: 'card' },
-    element('div', {}, element('h2', { textContent: c.id }),
-      element('p', { className: 'sub', textContent: `${c.kind} ${c.max_power_kw} kW · ${c.connector_type} · ${link(c)}` })),
-    ...c.connectors.map((status, i) => connectorRow(c, status, i + 1)),
-    element('div', { className: 'row' },
-      faulted ? button(`${path}/fault`, '故障重置', () => post(`${path}/clear-fault`))
-              : button(`${path}/fault`, '緊急停止', () => post(`${path}/fault`)),
-      button(`${path}/disconnect`, '模擬斷線', () => post(`${path}/disconnect`), !c.connected), show));
-}
-
-function render() {
-  for (const kind of ['AC', 'DC']) {
-    selected[kind] ??= chargers.find((c) => c.kind === kind)?.id ?? null;
-    scene?.show(kind, visual(chargers.find((c) => c.id === selected[kind])));
-  }
-  // 沒有變化就不重建，避免打斷鍵盤操作；重建後把焦點放回原本的按鈕。
-  const next = JSON.stringify([chargers, selected]);
-  if (next === rendered) return;
-  rendered = next;
-  const focused = document.activeElement?.dataset.key;
-  $('chargers').replaceChildren(...chargers.map(card));
-  if (focused) [...document.querySelectorAll('[data-key]')].find((b) => b.dataset.key === focused)?.focus();
-}
-
-async function refresh() {
-  try {
-    const response = await fetch('/chargers');
-    if (!response.ok) throw new Error(response.statusText);
-    chargers = await response.json();
-    if ($('notice').textContent === '模擬器沒有回應') $('notice').textContent = '';
-  } catch {
-    chargers = chargers.map((c) => ({ ...c, connected: false }));
-    $('notice').textContent = '模擬器沒有回應';
-  }
-  render();
-}
-
-function setView(name) {
-  scene?.view(name);
-  document.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.view === name));
-}
-
-// 點 3D 部件：槍 = 插／拔槍，緊急停止鈕 = 故障／重置。
-function pick(kind, part) {
-  const c = chargers.find((item) => item.id === selected[kind]);
-  if (!c) return;
-  const path = `/chargers/${encodeURIComponent(c.id)}`;
-  if (part === 'stop') return post(`${path}/${c.status === 'Faulted' ? 'clear-fault' : 'fault'}`);
-  if (part <= c.connectors.length) {
-    post(`${path}/connectors/${part}/${c.connectors[part - 1] === 'Preparing' ? 'unplug' : 'plug'}`);
-  }
-}
-
-let scene = null;
-try {
-  scene = createScene($('fig'), pick);
-} catch (error) {
-  console.error(error);
-  $('fig').replaceChildren(element('div', { className: 'msg', textContent: '無法載入 3D 場景，下方控制仍可使用。' }));
-}
-document.querySelectorAll('[data-view]').forEach((b) => { b.onclick = () => setView(b.dataset.view); });
-$('labels').onclick = () => {
-  const hidden = $('fig').classList.toggle('hide');
-  $('labels').setAttribute('aria-pressed', !hidden);
-};
-(async function poll() {
-  await refresh();
-  setTimeout(poll, 500);
-})();
-</script>
+<dialog id="create" aria-labelledby="createTitle">
+  <form id="createForm">
+    <h2 id="createTitle">新增充電樁</h2>
+    <div class="form">
+      <label>類型<select name="kind"><option>DC</option><option>AC</option></select></label>
+      <label>數量<input name="count" type="number" min="1" max="50" value="1" required></label>
+      <label>槍數<input name="connectors" type="number" min="1" required></label>
+      <label>額定功率 (kW)<input name="max_power_kw" type="number" min="0.1" step="any" required></label>
+      <label>接頭<input name="connector_type" required></label>
+      <label>廠牌<input name="vendor" maxlength="20" required></label>
+      <label>型號<input name="model" maxlength="20" required></label>
+    </div>
+    <small>樁號自動編排，CSMS 網址沿用設定檔。重新啟動模擬器後，會回到設定檔的內容。</small>
+    <p id="createError" class="notice red" role="alert" hidden></p>
+    <div class="actions"><button type="button" id="cancel">取消</button><button class="primary" id="submit">建立</button></div>
+  </form>
+</dialog>
+<script src="/console.js"></script>
 </body>
 </html>
