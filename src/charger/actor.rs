@@ -1,4 +1,6 @@
 //! 單支樁的狀態 Task：唯一擁有 [`Session`]，依序處理命令、連線事件與計時。
+use std::sync::Arc;
+
 use serde::Serialize;
 use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::{oneshot, watch};
@@ -10,6 +12,7 @@ use super::connector::ConnectorEvent;
 use super::session::{CommandError, Profile, Registration, Session};
 use crate::clock::Now;
 use crate::ocpp::status_notification::ChargePointStatus;
+use crate::ocpp_log::{Direction, OcppLog};
 use crate::transport::{self, IoCommand, IoEvent};
 
 const CHANNEL_CAPACITY: usize = 64;
@@ -22,8 +25,11 @@ pub enum ChargerCommand {
     /// 整樁故障，例如按下緊急停止。
     Fault,
     ClearFault,
-    /// 模擬網路中斷；IO Task 之後會自動重連。
+    FaultConnector(usize),
+    ClearConnectorFault(usize),
+    /// 模擬網路中斷，直到 [`ChargerCommand::Connect`] 才恢復。
     Disconnect,
+    Connect,
 }
 
 /// 命令沒有執行的原因。
@@ -31,8 +37,6 @@ pub enum ChargerCommand {
 pub enum ControlError {
     #[error(transparent)]
     Rejected(#[from] CommandError),
-    #[error("樁目前離線")]
-    Offline,
     #[error("樁的 Task 已停止")]
     Stopped,
 }
@@ -40,19 +44,24 @@ pub enum ControlError {
 /// 某一刻的樁狀態，提供給外部讀取。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Snapshot {
+    /// 模擬的網路是否接通；接通但 `connected` 為 false 代表正在重連。
+    pub network: bool,
     pub connected: bool,
     pub registration: Registration,
+    pub heartbeat_seconds: u64,
     pub status: ChargePointStatus,
     /// 依槍號排列，第一個是 1 號槍。
     pub connectors: Vec<ChargePointStatus>,
 }
 
 impl Snapshot {
-    fn of(session: &Session) -> Self {
+    fn of(session: &Session, network: bool) -> Self {
         let mut statuses = session.statuses();
         Self {
+            network,
             connected: session.connection().is_some(),
             registration: session.registration(),
+            heartbeat_seconds: session.heartbeat_interval().as_secs(),
             status: statuses.next().unwrap_or(ChargePointStatus::Unavailable),
             connectors: statuses.collect(),
         }
@@ -72,7 +81,7 @@ impl ChargerHandle {
     /// 送出命令並等待執行結果。
     ///
     /// # Errors
-    /// 命令不合法、樁離線或 Task 已停止。
+    /// 命令不合法或 Task 已停止。
     pub async fn send(&self, command: ChargerCommand) -> Result<(), ControlError> {
         let (reply, result) = oneshot::channel();
         self.commands
@@ -96,14 +105,19 @@ pub fn spawn(
     url: String,
     seed: u64,
     profile: Profile,
+    log: Arc<OcppLog>,
 ) -> (ChargerHandle, JoinHandle<()>) {
     let (command_tx, command_rx) = mpsc::channel(CHANNEL_CAPACITY);
     let (event_tx, event_rx) = mpsc::channel(CHANNEL_CAPACITY);
     let (io_tx, io_rx) = mpsc::channel(CHANNEL_CAPACITY);
+    let (network_tx, network_rx) = watch::channel(true);
     let session = Session::new(profile, Now::read());
-    let (snapshot_tx, snapshot_rx) = watch::channel(Snapshot::of(&session));
+    let (snapshot_tx, snapshot_rx) = watch::channel(Snapshot::of(&session, true));
     let actor = Actor {
+        id: id.to_owned(),
         session,
+        log,
+        network: network_tx,
         io: io_tx,
         snapshot: snapshot_tx,
     };
@@ -112,7 +126,7 @@ pub fn spawn(
         // 任一邊結束都會關閉對應的 Channel，另一邊隨之結束。
         tokio::join!(
             actor.run(command_rx, event_rx),
-            transport::run(url, seed, event_tx, io_rx)
+            transport::run(url, seed, event_tx, io_rx, network_rx)
         );
     };
     let handle = ChargerHandle {
@@ -123,7 +137,10 @@ pub fn spawn(
 }
 
 struct Actor {
+    id: String,
     session: Session,
+    log: Arc<OcppLog>,
+    network: watch::Sender<bool>,
     io: Sender<IoCommand>,
     snapshot: watch::Sender<Snapshot>,
 }
@@ -163,9 +180,17 @@ impl Actor {
             ChargerCommand::ClearFault => {
                 self.session.apply_all(ConnectorEvent::ClearFault, now)?
             }
+            ChargerCommand::FaultConnector(id) => {
+                self.session.apply(id, ConnectorEvent::Fault, now)?
+            }
+            ChargerCommand::ClearConnectorFault(id) => {
+                self.session.apply(id, ConnectorEvent::ClearFault, now)?
+            }
             ChargerCommand::Disconnect => {
-                let connection = self.session.connection().ok_or(ControlError::Offline)?;
-                self.send_io(IoCommand::Disconnect { connection });
+                self.network.send_replace(false);
+            }
+            ChargerCommand::Connect => {
+                self.network.send_replace(true);
             }
         }
         Ok(())
@@ -177,8 +202,9 @@ impl Actor {
             IoEvent::Connected { connection } => self.session.on_connected(connection, now),
             IoEvent::Disconnected { connection } => self.session.on_disconnected(connection, now),
             IoEvent::Text { connection, text } => {
+                self.log.record(&self.id, Direction::Rx, &text, now.utc);
                 if let Some(text) = self.session.on_text(connection, &text, now) {
-                    self.send_io(IoCommand::Send { connection, text });
+                    self.send(connection, text, now);
                 }
             }
         }
@@ -190,19 +216,23 @@ impl Actor {
         if let Some(text) = self.session.poll_send(now)
             && let Some(connection) = self.session.connection()
         {
-            self.send_io(IoCommand::Send { connection, text });
+            self.send(connection, text, now);
         }
     }
 
     /// 不等待 IO Task，避免雙方 Channel 都滿時互等；送不進去的 CALL 會在 30 秒後逾時。
-    fn send_io(&self, command: IoCommand) {
-        if let Err(error) = self.io.try_send(command) {
-            tracing::error!(%error, "無法交給 IO Task，訊息遺失");
+    fn send(&self, connection: u64, text: String, now: Now) {
+        match self.io.try_reserve() {
+            Ok(permit) => {
+                self.log.record(&self.id, Direction::Tx, &text, now.utc);
+                permit.send(IoCommand { connection, text });
+            }
+            Err(error) => tracing::error!(%error, "無法交給 IO Task，訊息遺失"),
         }
     }
 
     fn publish(&self) {
-        let next = Snapshot::of(&self.session);
+        let next = Snapshot::of(&self.session, *self.network.borrow());
         self.snapshot.send_if_modified(|current| {
             let changed = *current != next;
             *current = next;

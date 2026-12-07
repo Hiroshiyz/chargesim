@@ -285,6 +285,22 @@ fn fault_covers_whole_charger() -> Result<(), CommandError> {
     Ok(())
 }
 
+/// SN-02、SN-03：單槍故障不影響整樁；之後仍可緊急停止，且只能整樁排除。
+#[test]
+fn connector_fault_is_separate_from_charger_fault() -> Result<(), CommandError> {
+    let mut bench = Bench::registered();
+    bench.session.apply(1, ConnectorEvent::Fault, bench.now)?;
+    assert_eq!(bench.drain_statuses(), [status(1, "Faulted")]);
+    bench.session.apply_all(ConnectorEvent::Fault, bench.now)?;
+    assert_eq!(bench.drain_statuses(), [status(0, "Faulted")]);
+
+    let clear = ConnectorEvent::ClearFault;
+    assert!(bench.session.apply(1, clear, bench.now).is_err());
+    bench.session.apply_all(clear, bench.now)?;
+    bench.session.apply(1, ConnectorEvent::Fault, bench.now)?;
+    bench.session.apply(1, clear, bench.now)
+}
+
 /// SN-03
 #[test]
 fn unknown_connectors_are_rejected() {

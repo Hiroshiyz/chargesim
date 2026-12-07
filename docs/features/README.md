@@ -21,7 +21,7 @@ CP = Charge Point；CS = Central System（本專案的 CSMS）；方向表示 CA
 | `src/charger/` | 註冊、CALL 排程與配對、Heartbeat、狀態通知、每樁狀態 Task | 授權、交易、CSMS 指令（目前一律回 NotImplemented） |
 | `src/transport/` | `ws://` 連線、子協定檢查、退避重連 | `wss://`、Basic Auth、閒置偵測 |
 | `src/config.rs`、`src/supervisor.rs` | TOML 分組設定、多樁啟動與關閉 | 卡號池、行為模擬、state_file |
-| `src/api.rs`、`web/` | 控制 API、3D 網頁介面 | 刷卡、充電數值 |
+| `src/api.rs`、`web/` | 控制 API、網頁控制台、OCPP 訊息紀錄（`src/ocpp_log.rs`） | 刷卡、充電數值 |
 
 測試證據：各模組的 unit tests、`tests/ocpp_protocol.rs`，以及使用本機假 CSMS 的 `tests/charger_online.rs`。
 

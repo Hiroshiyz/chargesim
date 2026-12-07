@@ -113,6 +113,11 @@ impl Session {
         }
     }
 
+    /// 目前使用的 Heartbeat 間隔。
+    pub fn heartbeat_interval(&self) -> Duration {
+        self.heartbeat_interval
+    }
+
     pub fn registration(&self) -> Registration {
         self.registration
     }
@@ -161,7 +166,7 @@ impl Session {
         })
     }
 
-    /// 對單一槍口套用插槍或拔槍。
+    /// 對單一槍口套用事件；整樁故障期間不能單獨排除某支槍。
     ///
     /// # Errors
     /// 槍號不存在，或目前狀態不允許該事件。
@@ -171,26 +176,28 @@ impl Session {
         event: ConnectorEvent,
         now: Now,
     ) -> Result<(), CommandError> {
+        let charger_status = self.connectors[0].status;
         let connector = match self.connectors.get_mut(id) {
             Some(connector) if id > 0 => connector,
             _ => return Err(CommandError::UnknownConnector(id)),
         };
+        if charger_status == ChargePointStatus::Faulted {
+            let status = charger_status;
+            return Err(InvalidTransition { status, event }.into());
+        }
         connector.status = next_status(connector.status, event)?;
         connector.changed_at = now.utc;
         Ok(())
     }
 
-    /// 對整支樁（含 connector 0）套用故障或故障排除；任一槍不允許時全部不變。
+    /// 對整支樁套用故障或故障排除。以 connector 0 判斷是否允許，所有槍口跟著變成相同狀態。
     ///
     /// # Errors
     /// 目前狀態不允許該事件。
     pub fn apply_all(&mut self, event: ConnectorEvent, now: Now) -> Result<(), CommandError> {
-        let next = self
-            .statuses()
-            .map(|status| next_status(status, event))
-            .collect::<Result<Vec<_>, _>>()?;
-        for (connector, status) in self.connectors.iter_mut().zip(next) {
-            connector.status = status;
+        let next = next_status(self.connectors[0].status, event)?;
+        for connector in &mut self.connectors {
+            connector.status = next;
             connector.changed_at = now.utc;
         }
         Ok(())
