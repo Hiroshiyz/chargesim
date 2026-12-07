@@ -4,7 +4,7 @@
 
 Profile：Core。CALL 方向：CP → CS。專案範圍：PRD 必要。本文件是實作與驗收依據草案，不代表 runtime 已完成；相容性補充項目須先確認啟用範圍。
 
-模型已實作／流程未實作。`src/ocpp/status_notification.rs` 有 request／空 response、9 種狀態、16 種 errorCode 與 unit tests；協定整合測試在 `tests/ocpp_protocol.rs`。
+模型已實作；Available、Preparing、Faulted 的流程已實作（`src/charger/session.rs`），其餘狀態隨交易功能加入。`src/ocpp/status_notification.rs` 有 request／空 response、9 種狀態、16 種 errorCode 與 unit tests；協定整合測試在 `tests/ocpp_protocol.rs`。
 
 - Request 必填 `connectorId`、`errorCode`、`status`；可選 `info`（50 字元）、`timestamp`、`vendorId`（255）、`vendorErrorCode`（50）。Response 為 `{}`。
 - 狀態：Available、Preparing、Charging、SuspendedEVSE、SuspendedEV、Finishing、Reserved、Unavailable、Faulted。Rust 的 SuspendedEvse／SuspendedEv 序列化為協定名稱。
@@ -53,6 +53,6 @@ Profile：Core。CALL 方向：CP → CS。專案範圍：PRD 必要。本文件
 
 ## 實作前待決事項
 
-通知去重與 MinimumStatusDuration 的支援方式、斷線期間狀態合併或補送政策、domain 到九種協定狀態的完整映射。
+MinimumStatusDuration 的支援方式、逾時或 CALLERROR 後是否重送（目前不重送）、domain 到九種協定狀態的完整映射。已決定：只通知與上次送出不同的狀態；等待期間或斷線期間的多次變化合併成最新狀態，未確認就斷線的通知在重連後補送。
 
 參考：[功能盤點與來源](README.md)、[PRD](../PRD.md) §3、[OCPP 規則](../OCPP_RULES.md)。完整 wire 欄位與 Profile 行為仍須以 [OCA OCPP 1.6 套件及勘誤](https://openchargealliance.org/download-ocpp/) 核對。

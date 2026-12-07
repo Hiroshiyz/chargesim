@@ -1,40 +1,67 @@
-use chargesim::ocpp::boot_notification::{BootNotificationResponse, RegistrationStatus};
-use chargesim::ocpp::parser::parse_ocpp_response;
+use std::path::{Path, PathBuf};
 
-fn main() {
-    let response_json = r#"
-    [
-        3,
-        "boot-001",
-        {
-            "status": "Accepted",
-            "currentTime": "2026-11-23T03:00:00Z",
-            "interval": 300
-        }
-    ]
-    "#;
+use anyhow::Context;
+use chargesim::config::Config;
+use chargesim::{api, supervisor};
+use clap::{Parser, Subcommand};
+use tokio::net::TcpListener;
+use tracing_subscriber::EnvFilter;
 
-    match parse_ocpp_response::<BootNotificationResponse>(response_json, "boot-001") {
-        Ok(response) => {
-            println!("伺服器時間: {}", response.current_time.as_str());
-            println!("Interval: {} 秒", response.interval);
+/// OCPP 1.6J 充電樁模擬器
+#[derive(Debug, Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
 
-            match response.status {
-                RegistrationStatus::Accepted => {
-                    println!("成功註冊");
-                }
-                RegistrationStatus::Pending => {
-                    println!("等待重試");
-                }
-                RegistrationStatus::Rejected => {
-                    println!("拒絕註冊");
-                }
-            }
-        }
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// 啟動場站，直到按下 Ctrl+C
+    Run {
+        /// 場站設定檔（TOML）
+        #[arg(long)]
+        config: PathBuf,
+    },
+}
 
-        Err(error) => {
-            println!("解析失敗: {error}");
-            println!("Debug: {error:?}");
-        }
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    // stdout 留給 CLI 輸出，log 走 stderr；可用 RUST_LOG 調整等級。
+    tracing_subscriber::fmt()
+        .json()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    match cli.command {
+        Command::Run { config } => run(&config).await,
+    }
+}
+
+async fn run(path: &Path) -> anyhow::Result<()> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("無法讀取 {}", path.display()))?;
+    let config = Config::parse(&text)?;
+    // 先佔用 port，失敗時還沒有任何樁連上 CSMS。
+    let listener = TcpListener::bind(config.api.listen)
+        .await
+        .with_context(|| format!("無法監聽 {}", config.api.listen))?;
+    println!("網頁介面：http://{}", listener.local_addr()?);
+
+    let station = supervisor::start(&config).await;
+    axum::serve(listener, api::router(station.chargers.clone()))
+        .with_graceful_shutdown(wait_for_ctrl_c())
+        .await?;
+    println!("正在關閉所有充電樁…");
+    station.shutdown().await;
+    Ok(())
+}
+
+async fn wait_for_ctrl_c() {
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        tracing::error!(%error, "無法監聽 Ctrl+C，立即關閉");
     }
 }

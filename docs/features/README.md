@@ -1,6 +1,6 @@
 # OCPP 1.6J 功能索引與實作盤點
 
-盤點日期：2026-12-04。範圍為本 repository 的 Charger Simulator；以 [PRD](../PRD.md) §3、§6 與目前 `src/ocpp/` 為依據。這裡的「已實作」只描述程式證據，文件本身不代表功能完成或產品規則已核准。
+盤點日期：2026-12-07。範圍為本 repository 的 Charger Simulator；以 [PRD](../PRD.md) §3、§6 與目前 `src/ocpp/` 為依據。這裡的「已實作」只描述程式證據，文件本身不代表功能完成或產品規則已核准。
 
 ## 如何使用
 
@@ -17,14 +17,13 @@ CP = Charge Point；CS = Central System（本專案的 CSMS）；方向表示 CA
 
 | 元件 | 已有能力 | 尚缺能力 |
 | --- | --- | --- |
-| `src/ocpp/message.rs` | CALL／CALLRESULT／CALLERROR 編解碼、物件 payload、訊框長度與 ID 長度檢查 | ID 分配、連線世代、pending CALL、action 路由 |
-| `src/ocpp/parser.rs` | 泛型 CALLRESULT 解析、指定 ID 配對、payload 轉型 | CALLERROR 業務分派、timeout、重複／舊回覆隔離 |
-| `src/ocpp/types.rs` | RFC 3339 Timestamp、字串長度、缺席與 null 區分 | 計時、協定時鐘、產品欄位範圍驗證 |
-| 四個 action 模組 | BootNotification、Heartbeat、StatusNotification、Authorize request／response 與枚舉 | 發送、排程、入站處理、業務狀態整合 |
-| `src/main.rs` | 解析固定 BootNotification 回覆並印出結果 | 設定載入、WebSocket、Tokio、每樁狀態 Task |
-| `src/charger.rs` | 五種本地狀態與電量累加雛形 | 多 connector、交易、完整狀態映射與 OCPP 整合 |
+| `src/ocpp/` | 訊框編解碼、四個 action 的模型與驗證 | 其餘 action 模型 |
+| `src/charger/` | 註冊、CALL 排程與配對、Heartbeat、狀態通知、每樁狀態 Task | 授權、交易、CSMS 指令（目前一律回 NotImplemented） |
+| `src/transport/` | `ws://` 連線、子協定檢查、退避重連 | `wss://`、Basic Auth、閒置偵測 |
+| `src/config.rs`、`src/supervisor.rs` | TOML 分組設定、多樁啟動與關閉 | 卡號池、行為模擬、state_file |
+| `src/api.rs`、`web/` | 控制 API、3D 網頁介面 | 刷卡、充電數值 |
 
-測試證據：各 action 模組的 unit tests、`parser.rs`／`types.rs` 的 unit tests，以及 `tests/ocpp_protocol.rs`。目前沒有連線或完整交易驗收證據。Cargo 只有 Serde、serde_json、chrono，尚未引入非同步或 WebSocket dependency。
+測試證據：各模組的 unit tests、`tests/ocpp_protocol.rs`，以及使用本機假 CSMS 的 `tests/charger_online.rs`。
 
 ## 全部 28 個標準 action
 
@@ -32,9 +31,9 @@ CP = Charge Point；CS = Central System（本專案的 CSMS）；方向表示 CA
 
 | Profile | Action／規格 | CALL 方向 | 狀態與本期範圍 |
 | --- | --- | --- | --- |
-| Core | [BootNotification](BOOT_NOTIFICATION.md) | CP → CS | 模型已實作／流程未實作；PRD 必要 |
-| Core | [Heartbeat](HEARTBEAT.md) | CP → CS | 模型已實作／流程未實作；PRD 必要 |
-| Core | [StatusNotification](STATUS_NOTIFICATION.md) | CP → CS | 模型已實作／流程未實作；PRD 必要 |
+| Core | [BootNotification](BOOT_NOTIFICATION.md) | CP → CS | 流程已實作（M1）；PRD 必要 |
+| Core | [Heartbeat](HEARTBEAT.md) | CP → CS | 流程已實作（M1）；PRD 必要 |
+| Core | [StatusNotification](STATUS_NOTIFICATION.md) | CP → CS | 流程已實作（M1）；PRD 必要 |
 | Core | [Authorize](AUTHORIZE.md) | CP → CS | 模型已實作／流程未實作；PRD 必要 |
 | Core | [StartTransaction](START_TRANSACTION.md) | CP → CS | 未實作／PRD 必要 |
 | Core | [MeterValues](METER_VALUES.md) | CP → CS | 未實作／PRD 必要 |

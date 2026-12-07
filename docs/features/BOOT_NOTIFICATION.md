@@ -2,7 +2,7 @@
 
 ## 目前實作狀態
 
-模型已實作／流程未實作；Core，CP → CS，PRD 必要。`src/ocpp/boot_notification.rs` 已有 request／response、三種 RegistrationStatus、欄位長度與 Timestamp 驗證及 unit tests；`tests/ocpp_protocol.rs` 有訊框與解析整合測試。`main.rs` 只是解析固定回覆，尚無連線、註冊 Task、重試與 Heartbeat 排程。下列流程與 BN 驗收是目標行為，尚未完成。
+模型與流程已實作（`src/charger/session.rs`）；Core，CP → CS，PRD 必要。`src/ocpp/boot_notification.rs` 已有 request／response、三種 RegistrationStatus、欄位長度與 Timestamp 驗證及 unit tests；`tests/ocpp_protocol.rs` 有訊框與解析整合測試。BN-01～BN-10 的測試在 `session_tests.rs`、`config.rs` 與 `tests/charger_online.rs`；BN-09 的真正重啟（Reset）屬 M4，尚未測試。
 
 模型使用 `i64` 儲存 interval，允許負整數通過 schema 層；執行排程前須驗證範圍。optional 欄位缺席可接受，明確 null、未知欄位與非物件 payload 會被拒絕。索引與共用契約見 [README](README.md)、[OCPP_PROTOCOL](OCPP_PROTOCOL.md)。
 
@@ -40,6 +40,8 @@
 狀態名稱可對應既有型別。計算等待期限用可控的單調時鐘。連線變更、逾時、重啟和重複計時事件在同一擁有者內處理，送出指令前再次確認其有效性。
 
 ## 實作前確認的專案選項
+
+已決定：重試等待、重連與 `interval = 0` 的規則見 [PRD](../PRD.md) §3.1、§3.2。以下保留原始問題作為背景。
 
 查找已核准的設定或決策。找不到依據時，請維護者決定受影響的行為，並先實作有明確依據的部分。
 

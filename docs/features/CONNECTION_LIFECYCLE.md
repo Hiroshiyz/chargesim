@@ -2,7 +2,7 @@
 
 ## 狀態與範圍
 
-未實作／PRD 必要。現有 `main.rs` 只有固定 JSON 解析示範，尚無 Tokio、WebSocket、Channel 或真實多樁啟動入口。此文件描述目標架構。
+連線、重連、多樁啟動與關閉已實作（`src/transport/`、`src/supervisor.rs`）。`wss://`、Basic Auth 與關閉前結束交易尚未實作。
 
 ## 已確定的契約
 
@@ -26,6 +26,6 @@
 
 ## 待決事項
 
-Jitter 分布與成功後退避重置條件、TLS／Basic Auth 配置、ping／pong 與 idle 判定、有界佇列容量、關閉總期限。PRD 已定義 CALL timeout 30 秒與退避基數，無須重新決策。
+TLS／Basic Auth 配置、ping／pong 與 idle 判定、有界佇列容量、關閉總期限。PRD 已定義 CALL timeout 30 秒與退避基數，無須重新決策。
 
 參考：[共同協定](OCPP_PROTOCOL.md)、[PRD](../PRD.md) §3.2、§3.6、[OCPP 規則](../OCPP_RULES.md)。

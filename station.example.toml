@@ -1,0 +1,33 @@
+# 複製成 station.toml 後修改：cp station.example.toml station.toml
+
+[simulation]
+seed = 42
+# 每支樁會連到 {csms_url}/{Charge Point ID}
+csms_url = "ws://127.0.0.1:9000/ocpp"
+ramp_up_per_second = 5
+
+# 網頁介面與控制 API。同一台機器開多個場站時，每個場站用不同的 port。
+[api]
+listen = "127.0.0.1:8090"
+
+[station]
+id = "TW-SIM-ST001"
+heartbeat_interval = 300
+
+[[station.chargers]]
+kind = "AC"
+count = 1
+connectors = 1
+connector_type = "IEC_62196_T1"
+max_power_kw = 7
+vendor = "ChargeSim"
+model = "AC-7"
+
+[[station.chargers]]
+kind = "DC"
+count = 1
+connectors = 2
+connector_type = "IEC_62196_T1_COMBO"
+max_power_kw = 180
+vendor = "ChargeSim"
+model = "DC-180"
