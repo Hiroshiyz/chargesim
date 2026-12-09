@@ -4,15 +4,17 @@
 
 章節編號固定；新增內容附加在既有章節內，避免既有引用失效。
 
+**多場站調整已於 2026-12-09 核准**：單一 Simulator Service 管理多個 Site。需求、相容性、API／UI 與驗收追蹤見 [多場站管理](features/MULTI_SITE_MANAGEMENT.md)，決策見 [ADR-0003](adr/0003-multi-site-simulator-service.md)。交易、MeterValues、ChargingProfile 仍依原功能進度，不因管理架構完成而宣告支援。
+
 ## 1. 專案概觀
 
 用 Rust 實作 OCPP 1.6J 充電樁模擬器，扮演充電樁韌體的通訊層：產生多支虛擬樁、模擬車輛插槍、授權、充電與結束，連線到 Central System（CSMS）。
 
 ```text
-chargesim（一個 process = 一個場站） ──OCPP 1.6J / WebSocket──▶ CSMS
+chargesim（一個 process = 多個 Site，各有獨立 Charger） ──OCPP 1.6J / WebSocket──▶ CSMS
 ```
 
-- 一個模擬器 process 只模擬**一個場站**，場站內可產生多支充電樁。需要多個場站時，啟動多個模擬器 process，各自使用自己的設定檔與 state_file。見 [ADR-0002](adr/0002-station-scope-and-charger-independence.md)。
+- 一個 Simulator process 管理多個 Site，每站可有多樁或暫時沒有設備；共用一組 API、網頁介面與 Tokio runtime。舊單站設定仍有效。Site 只作邏輯分組，不執行站級電力調度。見 [ADR-0003](adr/0003-multi-site-simulator-service.md)。
 - 每支充電樁彼此獨立，不共享可變狀態，也不在模擬器內做跨樁業務協調；跨樁的業務限制由 CSMS 判斷。
 - 開發與驗證先接公司現有的 CSMS 測試環境；該環境的行為視為正確，可用來確認模擬器的 OCPP 行為。
 
@@ -24,8 +26,8 @@ chargesim（一個 process = 一個場站） ──OCPP 1.6J / WebSocket──�
 | --- | --- |
 | 語言 | Rust（edition 2024） |
 | 協定 | OCPP 1.6J（JSON over WebSocket），subprotocol `ocpp1.6`；支援 `ws://` 與 `wss://`，先實作 `ws://`（認證方式待確認，見 §7） |
-| 範圍 | 一個 process = 一個場站；多場站 = 多個 process（[ADR-0002](adr/0002-station-scope-and-charger-independence.md)） |
-| 樁執行模型 | 每支樁一個狀態 Task 加一個 IO Task，以 Channel 溝通（[ADR-0001](adr/0001-charger-state-task-and-io-task.md)） |
+| 範圍 | 一個 process 管理多個 Site，服務總上限 50 支（[ADR-0003](adr/0003-multi-site-simulator-service.md)） |
+| 樁執行模型 | 每樁獨立狀態／IO future，以 Channel 溝通；目前在一個 Tokio task 內 join（[ADR-0003](adr/0003-multi-site-simulator-service.md)） |
 | 跨樁限制 | 同一 idTag 同時充電等跨樁限制交由 CSMS 判斷；模擬器把非 Accepted 的 idTagInfo（含 `ConcurrentTx`）視為授權失敗 |
 | 車輛模擬 | 插槍與所有車輛行為只在模擬器內 |
 | AutoCharge | idTag = `VID:` + 車輛 MAC（例：`VID:001A2B3C4D5E`），已與 eMSP 確認 |
@@ -42,7 +44,9 @@ chargesim（一個 process = 一個場站） ──OCPP 1.6J / WebSocket──�
 
 ### 3.1 設定檔
 
-以下是完整目標格式。目前已支援的欄位見 [`station.example.toml`](../station.example.toml)；尚未實作的欄位會被視為未知欄位而拒絕，隨里程碑加入。
+多站已實作範例見 [`simulator.example.toml`](../simulator.example.toml)：使用 `[[sites]]` 與 `[[sites.chargers]]`，可設定名稱、描述，並允許空站。不得與舊 `station` 混用。所有站與全服務 50 支上限在建立任何連線前驗證。
+
+以下保留舊單站完整目標格式。目前已支援的欄位見 [`station.example.toml`](../station.example.toml)；尚未實作的欄位會被視為未知欄位而拒絕，隨里程碑加入。
 
 ```toml
 [simulation]
@@ -105,7 +109,7 @@ SIM0000000001,rfid,,60
 APP-SIM-0001,app,,82
 ```
 
-- ID 規則：Charge Point ID = `{station_id}-CP{三位數}`，例：`TW-SIM-ST001-CP003`；編號依設定順序跨組連續；Connector ID 從 1 開始。同一份設定檔永遠產生相同 ID。
+- ID 規則：Charge Point ID = `{site_id}-CP{三位數}`（舊 station.id 即 site_id），例：`TW-SIM-ST001-CP003`；編號依設定順序跨組連續；Connector ID 從 1 開始。同一份設定檔永遠產生相同 ID。
 - 卡號池在啟動時載入為唯讀資料；每支樁依 seed 自行挑選卡號，不向其他樁借用或鎖定。不同樁可能抽到相同 idTag，是否允許同時充電由 CSMS 回覆決定。
 - 設定驗證失敗時，程式在建立任何連線前結束並指出錯誤欄位。
 
@@ -182,7 +186,7 @@ APP-SIM-0001,app,,82
 - 電表讀數寫入 state_file，重啟後接續遞增，不歸零。
 - 啟動時對上次未結束的交易補送 StopTransaction（reason = Reboot）。
 - Ctrl+C 時先結束所有進行中交易，再關閉連線。
-- 預設上限 50 支樁；大規模壓測只在獨立環境進行。
+- 全服務預設上限 50 支樁（含停止的設備），ramp-up 由服務統一限制；大規模壓測只在獨立環境進行。
 - 模擬器不刪除 CSMS 的資料。控制台的「刪除」只移除執行中的模擬樁，不寫回設定檔。
 
 ### 3.7 介面
@@ -198,9 +202,11 @@ chargesim report --last
 ```
 
 - Ratatui TUI：上方場站資訊、左側樁列表、右側槍口狀態、下方事件 log；鍵盤 `p` 插槍、`u` 拔槍、`f` 故障、`d` 斷線、`q` 離開。
-- 控制 REST API（:8090）：查詢、新增、移除樁，插拔槍、故障、斷線與恢復，以及 OCPP 訊息紀錄。路徑見 [UI_SPEC](UI_SPEC.md) §5。
+- 控制 REST API（:8090）：Site CRUD、站級批次 Runtime／連線操作、指定站建樁、查詢／編輯／移除樁、Runtime 啟停、插拔槍、故障與 OCPP 訊息紀錄。路徑見 [UI_SPEC](UI_SPEC.md) §5。
 - 網頁介面：`GET /` 顯示工程測試控制台，使用同一組 REST API，規格見 [UI_SPEC](UI_SPEC.md)。API 沒有登入機制，預設只監聽本機。
-- 同一台機器啟動多個 process 時，以 `[api] listen` 指定不同的 port。
+- 多站共用 `[api] listen`；只有另外部署多個服務時才需要不同 port。
+- Runtime stop 與模擬斷線不同：stop 回收設備 task，保留設定及最後快照；start 重新建立 Session 並 Boot。僅停止後可修改規格／CSMS URL／Heartbeat 預設；ID 和 site_id 不可就地更改。動態變更不寫回 TOML，無資料庫遷移。
+- Site 統計區分 Runtime、WebSocket、OCPP 註冊；總功率只來自真實量測，目前回 null。不得按 Site 自動限流或分配功率。
 
 #### 時間加速（`--speed`）
 
@@ -223,6 +229,8 @@ chargesim report --last
 ```text
 src/
 ├── main.rs      # CLI（clap）
+├── supervisor.rs # Simulator 管理入口與單站相容 facade
+├── supervisor/   # 單一管理佇列、Site／Charger metadata、Runtime 回收
 ├── config.rs    # TOML 解析與驗證
 ├── tokens.rs    # 卡號池（唯讀）
 ├── state.rs     # state_file
@@ -240,7 +248,7 @@ tests/
 
 套件：tokio、tokio-tungstenite、futures-util、serde、serde_json、toml、clap、ratatui、crossterm、axum、thiserror、anyhow、tracing、tracing-subscriber、rand、rand_chacha、p256、chrono、metrics、metrics-exporter-prometheus。新增清單外的 crate 需先說明理由並取得同意。
 
-執行模型：每支樁由一個狀態 Task 擁有狀態，另由一個 IO Task 擁有 WebSocket，兩者以 Channel 溝通；外部（CLI、TUI、REST API）透過 Channel 送 `ChargerCommand` 或快照查詢。理由見 [ADR-0001](adr/0001-charger-state-task-and-io-task.md)。
+執行模型：每支樁由狀態處理唯一擁有設備狀態，IO 處理擁有 WebSocket，兩者以 Channel 溝通，目前在一個 Tokio task 內 join；外部（CLI、TUI、REST API）透過 Channel 送 `ChargerCommand` 或快照查詢。理由見 [ADR-0003](adr/0003-multi-site-simulator-service.md)。
 
 ## 4. 範圍外
 
@@ -274,6 +282,6 @@ tests/
 | 卡號來源 | eMSP 測試卡號以匯出檔案或 API 取得？ | tokens.csv 格式、M3 |
 | Eichrecht 公鑰 | 公鑰登錄在 CSMS、eMSP 或兩邊？`keys export` 輸出格式 | M3.5 |
 | state_file | 檔案結構、寫入頻率、原子寫入、壞檔處理；由誰寫入（單一寫入 Task 或每樁分檔） | 持久化、M3 |
-| 多 process | 同機多場站時 state_file、log 檔的區隔方式 | M4 |
+| 多場站持久化 | state_file 實作時，需按全域 Charger ID 保存；動態 metadata 是否保存另案決定 | M3／M4 |
 | 交易訊息重試 | Start／Stop／交易 MeterValues 的重試次數與間隔（OCPP `TransactionMessageAttempts`／`TransactionMessageRetryInterval` 預設值） | M2、恢復 |
 | 關閉期限 | Ctrl+C 後 CSMS 不回覆時最多等待多久 | 關閉流程 |

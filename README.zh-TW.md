@@ -5,14 +5,14 @@
 用 Rust 實作的充電樁模擬器，扮演充電樁韌體的通訊層：產生多支虛擬充電樁，模擬車輛插槍、授權、充電與拔槍，並透過 OCPP 1.6J（JSON over WebSocket）連線到 Central System（CSMS）。
 
 ```text
-chargesim（一個 process = 一個場站） ──OCPP 1.6J / WebSocket──▶ CSMS
+chargesim（一個 process = 多個 Site） ──OCPP 1.6J / WebSocket──▶ CSMS
 ```
 
 > **狀態：開發初期。** 樁已經可以連線、註冊、送 Heartbeat 與回報槍口狀態，並能從網頁控制台操作。充電交易尚未實作，見[里程碑](#里程碑)。
 
 ## 目標
 
-- 一個 process 模擬一個場站，最多 50 支彼此獨立的充電樁；多個場站就啟動多個 process。
+- 單一服務管理多個 Site，全服務最多 50 支彼此獨立的樁；場站只作分組，不執行跨樁電力調度。
 - 三種啟動方式：AutoCharge（`VID:` + 車輛 MAC）、RFID、App（`RemoteStartTransaction`）。
 - 電表讀數與未結束交易寫入檔案，重啟後接續累計，不歸零。
 - Eichrecht 簽章電表值（OCMF，ECDSA secp256r1）。
@@ -28,6 +28,7 @@ chargesim（一個 process = 一個場站） ──OCPP 1.6J / WebSocket──�
 | `ws://` 連線、註冊、Heartbeat、狀態通知、重連 | 已實作、有測試 |
 | TOML 設定（可混搭 AC／DC）、`run` 指令 | 已實作、有測試 |
 | REST API 與網頁控制台：新增／移除樁、插拔槍、故障、斷線、OCPP 訊息 | 已實作 |
+| 多場站 CRUD、指定站建樁、批次啟停／連線、停止後編輯設備 | 已實作、有測試 |
 | `wss://`、Basic Auth | 尚未實作 |
 | 授權、交易、MeterValues、遠端指令 | 尚未實作 |
 | 終端機介面（TUI） | 尚未實作 |
@@ -42,10 +43,12 @@ OCPP 1.6 全部 28 個 action 的狀態見 [docs/features/README.md](docs/featur
 git clone https://github.com/Hiroshiyz/chargesim.git
 cd chargesim
 cargo run --example fake_csms                          # 終端機 1：本機假 CSMS
-cargo run -- run --config station.example.toml         # 終端機 2：模擬器
+cargo run -- run --config simulator.example.toml         # 終端機 2：模擬器
 ```
 
-用瀏覽器開啟 <http://127.0.0.1:8090> 就能看到網頁控制台。要連自己的 CSMS，複製 `station.example.toml` 並修改 `csms_url`。按 Ctrl+C 結束。
+用瀏覽器開啟 <http://127.0.0.1:8090> 就能看到網頁控制台。新多站範例使用 `simulator.example.toml`，舊 `station.example.toml` 仍可使用。要連自己的 CSMS，複製設定檔 並修改 `csms_url`。按 Ctrl+C 結束。
+
+Runtime 停止會保留設備設定；重新啟動視為開機並重新 Boot。動態新增／修改／刪除只在執行期間有效，不寫回 TOML。場站功率尚未量測時顯示「尚未提供」。
 
 取得特定版本（目前尚未發布任何版本；預計 M1 完成時發布 `v0.1.0`）：
 

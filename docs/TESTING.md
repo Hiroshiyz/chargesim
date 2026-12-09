@@ -2,6 +2,8 @@
 
 本文件定義 Charger Simulator 的測試分層、放置位置與同步規則。程式規範見 [CODING_STANDARDS](CODING_STANDARDS.md)，驗收案例來自各 [功能規格](features/README.md)。
 
+多場站案例為 [MS-01～MS-15](features/MULTI_SITE_MANAGEMENT.md)，實際覆蓋見該規格 §11。`tests/multi_site.rs` 驗證跨站隔離、批次、取消、額度與回收；`tests/management_api.rs` 經真實本機 HTTP 驗證管理契約；`tests/charger_online.rs` 保留既有單站回歸，共用假 CSMS 位於 `tests/common/`。Runtime 逾時和 Channel 滿載以假時鐘測試。
+
 ## 原則
 
 - 測試必須是決定性的：固定 seed、可控時鐘、本機對端；不連外部 CSMS，不依賴真實時間或執行順序。
@@ -104,3 +106,20 @@ cargo test --workspace
 ```
 
 回報結果時只陳述實際執行過的命令與輸出。
+
+
+## 控制台瀏覽器驗收
+
+`tests/console_smoke.cjs` 使用實際服務與暫存空設定，驗證 Site CRUD、站別篩選、建樁／編輯／複製、Runtime 啟停、polling 輸入保留、批次／log 頁和 360px 版面。測試會自動關閉本機服務與瀏覽器，不修改專案設定。
+
+需在環境另備 `playwright-core`、Chromium 及其共用函式庫；這不是產品依賴，不改 Cargo／前端依賴。可用 `PLAYWRIGHT_MODULE` 指定模組路徑、`CHROMIUM_PATH` 指定瀏覽器。需允許綁定本機 TCP 埠。
+
+```sh
+cargo build
+node --check web/console.js
+node tests/console_smoke.cjs
+```
+
+Meter Engine、交易與 ChargingProfile 尚未整合，MS-11 真實功率加總與交易中的停止／恢復不列為本次已完成的端到端驗收。
+
+本次驗證已執行 Rust 格式／Clippy／全部測試，以及 Chromium 控制台驗收。執行環境的本機 socket 需額外開放；Chromium 使用環境既有的瀏覽器、playwright-core 與暫存共用函式庫，未新增產品依賴。

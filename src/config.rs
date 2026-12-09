@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
-/// PRD §3.6：單一場站的樁數上限。
+/// PRD §3.6：全服務的樁數上限。
 pub const MAX_CHARGERS: usize = 50;
 /// OCPP 1.6 BootNotification 的廠牌與型號長度上限。
 const MAX_NAME_CHARS: usize = 20;
@@ -13,6 +13,12 @@ const MAX_NAME_CHARS: usize = 20;
 pub enum ConfigError {
     #[error("設定檔格式錯誤：{0}")]
     Parse(#[from] toml::de::Error),
+    #[error("場站 {site_id}：{source}")]
+    Site {
+        site_id: String,
+        #[source]
+        source: Box<ConfigError>,
+    },
     #[error("{field}：{reason}")]
     Invalid {
         field: &'static str,
@@ -21,16 +27,56 @@ pub enum ConfigError {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawConfig")]
+/// 已正規化的服務設定；舊 station 格式轉為一個 Site。
 pub struct Config {
     pub simulation: Simulation,
-    #[serde(default)]
     pub api: Api,
-    pub station: Station,
+    pub sites: Vec<Station>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    simulation: Simulation,
+    #[serde(default)]
+    api: Api,
+    station: Option<Station>,
+    sites: Option<Vec<Station>>,
+}
+
+impl TryFrom<RawConfig> for Config {
+    type Error = ConfigError;
+
+    fn try_from(raw: RawConfig) -> Result<Self, Self::Error> {
+        let sites = match (raw.station, raw.sites) {
+            (Some(site), None) => {
+                check(
+                    !site.chargers.is_empty(),
+                    "station.chargers",
+                    "至少需要一支樁",
+                )?;
+                vec![site]
+            }
+            (None, Some(sites)) => sites,
+            _ => {
+                return Err(ConfigError::Invalid {
+                    field: "sites",
+                    reason: "station 與 sites 必須擇一，不能混用",
+                });
+            }
+        };
+        Ok(Self {
+            simulation: raw.simulation,
+            api: raw.api,
+            sites,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+/// 全服務共用的連線預設、亂數 seed 與啟動速率。
 pub struct Simulation {
     pub seed: u64,
     pub csms_url: String,
@@ -54,10 +100,16 @@ impl Default for Api {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+/// Site 的設定資料；Rust 名稱沿用舊 Station。
 pub struct Station {
     pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
     /// 秒；CSMS 接受註冊卻沒有給正數 interval 時使用。
     pub heartbeat_interval: u32,
+    #[serde(default)]
     pub chargers: Vec<ChargerGroup>,
 }
 
@@ -88,24 +140,46 @@ impl Config {
     /// TOML 格式錯誤、有未知欄位，或欄位值超出範圍。
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let config: Self = toml::from_str(text)?;
-        config.simulation.validate()?;
-        config.station.validate()?;
+        config.validate()?;
         Ok(config)
+    }
+
+    /// 驗證整個服務；所有驗證必須在建立任何 WebSocket 前完成。
+    ///
+    /// # Errors
+    /// 場站 ID 重複、設定不合法或全服務超過 50 支。
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.simulation.validate()?;
+        let mut ids = std::collections::HashSet::new();
+        let mut total = 0_usize;
+        for site in &self.sites {
+            check(ids.insert(&site.id), "sites.id", "場站 ID 不可重複")?;
+            let result = site.validate();
+            if self.sites.len() > 1 {
+                result.map_err(|source| ConfigError::Site {
+                    site_id: site.id.clone(),
+                    source: Box::new(source),
+                })?;
+            } else {
+                result?;
+            }
+            total = total.saturating_add(
+                site.chargers
+                    .iter()
+                    .fold(0_usize, |n, g| n.saturating_add(g.count)),
+            );
+        }
+        check(
+            total <= MAX_CHARGERS,
+            "station.chargers",
+            "全服務最多 50 支樁",
+        )
     }
 }
 
 impl Simulation {
     fn validate(&self) -> Result<(), ConfigError> {
-        check(
-            self.csms_url.starts_with("ws://"),
-            "simulation.csms_url",
-            "目前只支援 ws://（wss:// 尚未實作）",
-        )?;
-        check(
-            !self.csms_url.contains(['?', '#', '@']),
-            "simulation.csms_url",
-            "不可包含帳密、查詢參數或 #",
-        )?;
+        validate_url(&self.csms_url)?;
         check(
             self.ramp_up_per_second > 0,
             "simulation.ramp_up_per_second",
@@ -115,7 +189,11 @@ impl Simulation {
 }
 
 impl Station {
-    fn validate(&self) -> Result<(), ConfigError> {
+    /// 驗證場站識別、Heartbeat 與所有設備規格，允許空站。
+    ///
+    /// # Errors
+    /// 欄位不合法或站內設備數已超過服務上限。
+    pub fn validate(&self) -> Result<(), ConfigError> {
         let valid_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
         check(
             !self.id.is_empty() && self.id.chars().all(valid_char),
@@ -135,9 +213,9 @@ impl Station {
             .iter()
             .fold(0_usize, |sum, group| sum.saturating_add(group.count));
         check(
-            (1..=MAX_CHARGERS).contains(&total),
+            total <= MAX_CHARGERS,
             "station.chargers",
-            "樁數總和必須是 1 到 50",
+            "樁數總和必須是 0 到 50",
         )
     }
 }
@@ -173,6 +251,29 @@ impl ChargerGroup {
     }
 }
 
+/// 驗證支援的 CSMS base URL，不含 Identity。
+///
+/// # Errors
+/// URL 格式、協定或認證欄位不支援。
+pub fn validate_url(url: &str) -> Result<(), ConfigError> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    check(
+        url.starts_with("ws://"),
+        "simulation.csms_url",
+        "目前只支援 ws://",
+    )?;
+    check(
+        !url.contains(['?', '#', '@']),
+        "simulation.csms_url",
+        "不可包含帳密、查詢參數或 #",
+    )?;
+    check(
+        url.into_client_request().is_ok(),
+        "simulation.csms_url",
+        "WebSocket URL 不合法",
+    )
+}
+
 fn check(valid: bool, field: &'static str, reason: &'static str) -> Result<(), ConfigError> {
     if valid {
         Ok(())
@@ -182,60 +283,5 @@ fn check(valid: bool, field: &'static str, reason: &'static str) -> Result<(), C
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const EXAMPLE: &str = include_str!("../station.example.toml");
-
-    #[test]
-    fn example_mixes_ac_and_dc() -> Result<(), ConfigError> {
-        let config = Config::parse(EXAMPLE)?;
-        let kinds: Vec<_> = config.station.chargers.iter().map(|g| g.kind).collect();
-        assert_eq!(kinds, [PowerKind::Ac, PowerKind::Dc]);
-        Ok(())
-    }
-
-    /// BN-10：不合法的設定在連線前就被擋下，並指出欄位。
-    #[test]
-    fn invalid_values_name_the_field() {
-        let cases = [
-            ("ws://", "wss://", "simulation.csms_url"),
-            (
-                "ramp_up_per_second = 5",
-                "ramp_up_per_second = 0",
-                "simulation.ramp_up_per_second",
-            ),
-            ("TW-SIM-ST001", "TW/SIM", "station.id"),
-            (
-                "heartbeat_interval = 300",
-                "heartbeat_interval = 0",
-                "station.heartbeat_interval",
-            ),
-            ("count = 1", "count = 26", "station.chargers"),
-            (
-                "connectors = 2",
-                "connectors = 0",
-                "station.chargers.connectors",
-            ),
-            (
-                "\"ChargeSim\"",
-                "\"123456789012345678901\"",
-                "station.chargers.vendor",
-            ),
-        ];
-        for (from, to, expected) in cases {
-            let text = EXAMPLE.replace(from, to);
-            assert_ne!(text, EXAMPLE, "範例缺少 {from}");
-            match Config::parse(&text) {
-                Err(ConfigError::Invalid { field, .. }) => assert_eq!(field, expected),
-                other => panic!("{expected}: {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn unknown_fields_are_rejected() {
-        let text = EXAMPLE.replace("seed = 42", "seed = 42\nsead = 1");
-        assert!(matches!(Config::parse(&text), Err(ConfigError::Parse(_))));
-    }
-}
+#[path = "config_tests.rs"]
+mod tests;

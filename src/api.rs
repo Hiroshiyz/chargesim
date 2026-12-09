@@ -13,15 +13,24 @@ use serde::{Deserialize, Serialize};
 use crate::charger::actor::{ChargerCommand, ControlError, Snapshot};
 use crate::config::{ChargerGroup, PowerKind};
 use crate::ocpp_log::Entry;
-use crate::supervisor::{AddError, Charger, Station};
+use crate::supervisor::{
+    Charger, ChargerPatch, ManagementError, Operation, RuntimeState, Simulator,
+};
+
+mod sites;
 
 const MAX_LOG_ROWS: usize = 200;
 
-type Shared = State<Arc<Station>>;
+type Shared = State<Arc<Simulator>>;
 
 #[derive(Debug, Serialize)]
 struct ChargerView {
     id: String,
+    site_id: String,
+    runtime: RuntimeState,
+    configured_connectors: usize,
+    csms_url: String,
+    heartbeat_interval: u32,
     url: String,
     kind: PowerKind,
     connector_type: String,
@@ -35,7 +44,12 @@ struct ChargerView {
 impl From<Charger> for ChargerView {
     fn from(charger: Charger) -> Self {
         Self {
+            runtime: charger.runtime_state(),
+            configured_connectors: charger.spec.connectors,
             snapshot: charger.handle.snapshot(),
+            site_id: charger.site_id,
+            csms_url: charger.csms_url,
+            heartbeat_interval: charger.heartbeat_interval,
             id: charger.id,
             url: charger.url,
             kind: charger.spec.kind,
@@ -50,44 +64,62 @@ impl From<Charger> for ChargerView {
 #[derive(Debug, Deserialize)]
 struct LogFilter {
     charger: Option<String>,
+    site_id: Option<String>,
 }
 
 enum ApiError {
-    UnknownCharger,
     UnknownCommand,
-    Add(AddError),
-    Control(ControlError),
+    Management(ManagementError),
+}
+
+impl From<ManagementError> for ApiError {
+    fn from(error: ManagementError) -> Self {
+        Self::Management(error)
+    }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
-            Self::UnknownCharger => (StatusCode::NOT_FOUND, "找不到這支樁".to_owned()),
             Self::UnknownCommand => (StatusCode::NOT_FOUND, "沒有這個命令".to_owned()),
-            Self::Add(error @ AddError::Invalid(_)) => (StatusCode::BAD_REQUEST, error.to_string()),
-            Self::Add(error) => (StatusCode::CONFLICT, error.to_string()),
-            Self::Control(error @ ControlError::Stopped) => {
-                (StatusCode::SERVICE_UNAVAILABLE, error.to_string())
+            Self::Management(error) => {
+                let status = match &error {
+                    ManagementError::UnknownSite | ManagementError::UnknownCharger => {
+                        StatusCode::NOT_FOUND
+                    }
+                    ManagementError::Invalid(_) | ManagementError::SiteRequired => {
+                        StatusCode::BAD_REQUEST
+                    }
+                    ManagementError::Closing | ManagementError::Control(ControlError::Stopped) => {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
+                    ManagementError::Timeout | ManagementError::CommandTimeout => {
+                        StatusCode::GATEWAY_TIMEOUT
+                    }
+                    ManagementError::Task(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                    _ => StatusCode::CONFLICT,
+                };
+                (status, error.to_string())
             }
-            Self::Control(error) => (StatusCode::CONFLICT, error.to_string()),
         };
         (status, message).into_response()
     }
 }
 
 /// 建立 API 與網頁控制台的路由。
-pub fn router(station: Arc<Station>) -> Router {
+pub fn router(station: Arc<Simulator>) -> Router {
     Router::new()
         .route("/", get(page))
         .route("/console.js", get(script))
         .route("/chargers", get(list).post(create))
-        .route("/chargers/{id}", get(show).delete(remove))
+        .route("/chargers/{id}", get(show).delete(remove).patch(update))
         .route("/chargers/{id}/{command}", post(charger_command))
         .route(
             "/chargers/{id}/connectors/{connector}/{command}",
             post(connector_command),
         )
         .route("/logs", get(logs))
+        .merge(sites::router())
         .layer(middleware::from_fn(same_origin))
         .with_state(station)
 }
@@ -121,16 +153,34 @@ async fn script() -> impl IntoResponse {
     )
 }
 
-async fn list(State(station): Shared) -> Json<Vec<ChargerView>> {
-    let chargers = station.chargers();
-    Json(chargers.into_iter().map(ChargerView::from).collect())
+async fn list(
+    State(station): Shared,
+    Query(filter): Query<LogFilter>,
+) -> Result<Json<Vec<ChargerView>>, ApiError> {
+    let chargers = filtered_chargers(&station, filter.site_id.as_deref())?;
+    Ok(Json(chargers.into_iter().map(ChargerView::from).collect()))
+}
+
+fn filtered_chargers(
+    simulator: &Simulator,
+    site_id: Option<&str>,
+) -> Result<Vec<Charger>, ApiError> {
+    match site_id {
+        None => Ok(simulator.chargers()),
+        Some(id) => simulator
+            .sites()
+            .into_iter()
+            .find(|site| site.id == id)
+            .map(|site| site.chargers)
+            .ok_or(ManagementError::UnknownSite.into()),
+    }
 }
 
 async fn show(
     State(station): Shared,
     Path(id): Path<String>,
 ) -> Result<Json<ChargerView>, ApiError> {
-    let charger = station.find(&id).ok_or(ApiError::UnknownCharger)?;
+    let charger = station.find(&id).ok_or(ManagementError::UnknownCharger)?;
     Ok(Json(charger.into()))
 }
 
@@ -138,20 +188,30 @@ async fn create(
     State(station): Shared,
     Json(group): Json<ChargerGroup>,
 ) -> Result<(StatusCode, Json<Vec<String>>), ApiError> {
-    let ids = station.add(&group).await.map_err(ApiError::Add)?;
+    let ids = station.add(None, group).await?;
     Ok((StatusCode::CREATED, Json(ids)))
 }
 
 async fn remove(State(station): Shared, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
-    if station.remove(&id).await {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::UnknownCharger)
-    }
+    station.remove(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn update(
+    State(station): Shared,
+    Path(id): Path<String>,
+    Json(patch): Json<ChargerPatch>,
+) -> Result<StatusCode, ApiError> {
+    station.update_charger(&id, patch).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn logs(State(station): Shared, Query(filter): Query<LogFilter>) -> Json<Vec<Entry>> {
-    Json(station.log.recent(filter.charger.as_deref(), MAX_LOG_ROWS))
+    Json(station.log.filtered(
+        filter.site_id.as_deref(),
+        filter.charger.as_deref(),
+        MAX_LOG_ROWS,
+    ))
 }
 
 /// 整支樁的命令。
@@ -159,6 +219,16 @@ async fn charger_command(
     State(station): Shared,
     Path((id, command)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
+    if let Some(operation) = match command.as_str() {
+        "start" => Some(Operation::Start),
+        "stop" => Some(Operation::Stop),
+        "connect" => Some(Operation::Connect),
+        "disconnect" => Some(Operation::Disconnect),
+        _ => None,
+    } {
+        station.operate(&id, operation).await?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let command = match command.as_str() {
         "fault" => ChargerCommand::Fault,
         "clear-fault" => ChargerCommand::ClearFault,
@@ -185,13 +255,11 @@ async fn connector_command(
 }
 
 async fn send(
-    station: &Station,
+    station: &Simulator,
     id: &str,
     command: ChargerCommand,
 ) -> Result<StatusCode, ApiError> {
-    let charger = station.find(id).ok_or(ApiError::UnknownCharger)?;
-    let result = charger.handle.send(command).await;
-    result.map_err(ApiError::Control)?;
+    station.send(id, command).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -1,18 +1,19 @@
 # Architecture Decision Records
 
-記錄已核准的架構決策。每份 ADR 一個決策，編號遞增不重用；決策改變時新增一份 ADR 並把舊的標為 Superseded，不直接改寫舊結論。
+本目錄只保留現行架構決策。已整併的舊 ADR 由 Git 歷史追溯，不重用其編號。
 
 | 編號 | 標題 | 狀態 |
 | --- | --- | --- |
-| [0001](0001-charger-state-task-and-io-task.md) | 每樁狀態 Task 與 IO Task 分離 | Accepted |
-| [0002](0002-station-scope-and-charger-independence.md) | 一個 process 一個場站，樁彼此獨立 | Accepted |
+| [0003](0003-multi-site-simulator-service.md) | 單一 Simulator Service 管理多場站 | Accepted |
+
+新增或變更架構決策時，先提出 ADR 並取得核准；整併或移除舊文件時須經維護者確認，同步保留仍有效的規則並更新所有引用。
 
 ## 範本
 
 ```markdown
 # NNNN. 標題
 
-- 狀態：Proposed | Accepted | Superseded by NNNN
+- 狀態：Proposed | Accepted
 - 日期：YYYY-MM-DD
 
 ## 背景

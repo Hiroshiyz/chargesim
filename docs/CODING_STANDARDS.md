@@ -42,7 +42,7 @@
 
 ## Ownership 與並行
 
-- 每支樁的可變狀態只有一個擁有者（狀態 Task），外部透過 Channel 溝通（[ADR-0001](adr/0001-charger-state-task-and-io-task.md)）。
+- 每支樁的可變狀態只有一個擁有者（狀態 Task），外部透過 Channel 溝通（[ADR-0003](adr/0003-multi-site-simulator-service.md)）。
 - 不用 `Arc<Mutex<T>>` 共享樁狀態。唯讀資料可用 `Arc<T>` 共享。
 - 若確實需要鎖，不得在持有鎖時 `.await` 或執行 IO。
 - 不在 async worker thread 上呼叫阻塞操作（同步檔案 IO、`std::thread::sleep`）；必要時用 `tokio::task::spawn_blocking` 並說明。

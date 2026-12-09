@@ -1,4 +1,4 @@
-//! 單支樁的 WebSocket IO Task（ADR-0001）。只負責撥號、讀寫與重連，不解讀 OCPP 內容。
+//! 單支樁的 WebSocket IO Task（ADR-0003）。只負責撥號、讀寫與重連，不解讀 OCPP 內容。
 //!
 //! 命令 Channel 關閉時，IO Task 會關閉連線並結束。
 mod backoff;

@@ -1,0 +1,38 @@
+# 單一服務管理多場站；舊 station.example.toml 仍可使用。
+[simulation]
+seed = 42
+csms_url = "ws://127.0.0.1:9000/ocpp"
+ramp_up_per_second = 5
+
+[api]
+listen = "127.0.0.1:8090"
+
+[[sites]]
+id = "TW-SIM-ST001"
+name = "模擬板橋站"
+description = "AC 設備測試"
+heartbeat_interval = 300
+
+[[sites.chargers]]
+kind = "AC"
+count = 2
+connectors = 1
+connector_type = "IEC_62196_T1"
+max_power_kw = 7
+vendor = "ChargeSim"
+model = "AC-7"
+
+[[sites]]
+id = "TW-SIM-ST002"
+name = "模擬台北站"
+description = "DC 設備測試"
+heartbeat_interval = 300
+
+[[sites.chargers]]
+kind = "DC"
+count = 1
+connectors = 2
+connector_type = "IEC_62196_T1_COMBO"
+max_power_kw = 180
+vendor = "ChargeSim"
+model = "DC-180"

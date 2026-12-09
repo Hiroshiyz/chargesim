@@ -20,7 +20,7 @@ CP = Charge Point；CS = Central System（本專案的 CSMS）；方向表示 CA
 | `src/ocpp/` | 訊框編解碼、四個 action 的模型與驗證 | 其餘 action 模型 |
 | `src/charger/` | 註冊、CALL 排程與配對、Heartbeat、狀態通知、每樁狀態 Task | 授權、交易、CSMS 指令（目前一律回 NotImplemented） |
 | `src/transport/` | `ws://` 連線、子協定檢查、退避重連 | `wss://`、Basic Auth、閒置偵測 |
-| `src/config.rs`、`src/supervisor.rs` | TOML 分組設定、多樁啟動與關閉 | 卡號池、行為模擬、state_file |
+| `src/config.rs`、`src/supervisor.rs` | 相容單／多站 TOML、Site 管理、多樁啟停與回收 | 卡號池、行為模擬、state_file |
 | `src/api.rs`、`web/` | 控制 API、網頁控制台、OCPP 訊息紀錄（`src/ocpp_log.rs`） | 刷卡、充電數值 |
 
 測試證據：各模組的 unit tests、`tests/ocpp_protocol.rs`，以及使用本機假 CSMS 的 `tests/charger_online.rs`。
@@ -63,6 +63,8 @@ CP = Charge Point；CS = Central System（本專案的 CSMS）；方向表示 CA
 補齊清單不等於宣告支援所有 Profile。`SupportedFeatureProfiles` 只能列出真正完成的能力；只做一個 action 或模型不足以宣告整個 Profile。
 
 ## 跨 action 功能與建議順序
+
+管理架構見 [多場站管理](MULTI_SITE_MANAGEMENT.md)（Accepted，2026-12-09）與 [ADR-0003](../adr/0003-multi-site-simulator-service.md)。Site CRUD、Runtime 操作與 UI 已實作；MS-01～MS-15 的實際覆蓋與後續量測／交易限制見該文件 §11，不增加 OCPP action 支援範圍。
 
 | 順序 | 功能 | 完成條件 |
 | --- | --- | --- |

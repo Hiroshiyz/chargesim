@@ -32,7 +32,7 @@ main{padding:24px}
 .row,.actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .row{justify-content:space-between}
 .actions{margin-top:12px}
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0}
+.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:18px 0}
 .panel,.stats>div{background:#151e2d;border:1px solid var(--line);border-radius:10px;padding:16px}
 .stats b{display:block;font-size:26px}
 .workspace{display:grid;grid-template-columns:minmax(260px,.8fr) minmax(0,1.5fr);gap:14px;align-items:start}
@@ -58,6 +58,7 @@ dialog::backdrop{background:#0009}
 <header><div><strong>⚡ chargesim</strong> <small>Simulator Console</small></div><small>OCPP 1.6J</small></header>
 <div class="shell">
   <nav aria-label="主選單">
+    <button data-page="sites">場站</button>
     <button data-page="chargers">充電樁</button>
     <button data-page="transactions">交易監控</button>
     <button data-page="logs">OCPP Logs</button>
@@ -65,8 +66,11 @@ dialog::backdrop{background:#0009}
   </nav>
   <main>
     <div class="row"><h1 id="heading"></h1><button class="primary" id="add">＋ 新增充電樁</button></div>
+    <div class="form"><label>目前場站<select id="siteSelect"></select></label><div class="actions"><button id="addSite">＋ 新增場站</button></div></div>
     <p id="error" class="notice" role="alert" hidden></p>
     <div id="stats" class="stats"></div>
+
+    <section data-view="sites" id="sites" class="panel" hidden></section>
 
     <div data-view="chargers" class="workspace">
       <section class="panel" aria-label="設備列表">
@@ -91,12 +95,14 @@ dialog::backdrop{background:#0009}
     </section>
 
     <section data-view="batch" class="panel" hidden>
-      <h2>全部充電樁</h2>
+      <h2>所選場站的充電樁</h2>
       <div class="actions">
+        <button id="startAll">啟動 Runtime</button>
+        <button id="stopAll">停止 Runtime</button>
         <button id="offAll">全部模擬斷線</button>
         <button id="onAll">全部恢復連線</button>
       </div>
-      <p class="notice">要批次建立，請用「新增充電樁」並填入數量。一個場站最多 50 支。</p>
+      <p class="notice">要批次建立，請用「新增充電樁」並填入數量。全服務最多 50 支，停止的設備仍計入上限。</p>
     </section>
   </main>
 </div>
@@ -106,18 +112,29 @@ dialog::backdrop{background:#0009}
     <h2 id="createTitle">新增充電樁</h2>
     <div class="form">
       <label>類型<select name="kind"><option>DC</option><option>AC</option></select></label>
-      <label>數量<input name="count" type="number" min="1" max="50" value="1" required></label>
+      <label id="countField">數量<input name="count" type="number" min="1" max="50" value="1" required></label>
       <label>槍數<input name="connectors" type="number" min="1" required></label>
       <label>額定功率 (kW)<input name="max_power_kw" type="number" min="0.1" step="any" required></label>
       <label>接頭<input name="connector_type" required></label>
       <label>廠牌<input name="vendor" maxlength="20" required></label>
       <label>型號<input name="model" maxlength="20" required></label>
     </div>
+    <div id="connectionFields" class="form" hidden><label>CSMS base URL<input name="csms_url"></label><label>Heartbeat 預設秒數<input name="heartbeat_interval" type="number" min="1"></label></div>
     <small>樁號自動編排，CSMS 網址沿用設定檔。重新啟動模擬器後，會回到設定檔的內容。</small>
     <p id="createError" class="notice red" role="alert" hidden></p>
     <div class="actions"><button type="button" id="cancel">取消</button><button class="primary" id="submit">建立</button></div>
   </form>
 </dialog>
+<dialog id="siteDialog" aria-labelledby="siteTitle"><form id="siteForm">
+<h2 id="siteTitle">新增場站</h2><div class="form">
+<label>場站 ID<input name="id" pattern="[A-Za-z0-9_.-]+" required></label>
+<label>名稱<input name="name" required></label>
+<label>描述<input name="description"></label>
+<label>Heartbeat 預設秒數<input name="heartbeat_interval" type="number" min="1" value="300" required></label>
+</div><p class="notice">變更只在執行期間有效；重新啟動後回到 TOML 設定。</p>
+<p id="siteError" class="notice red" role="alert" hidden></p>
+<div class="actions"><button type="button" id="cancelSite">取消</button><button id="saveSite" class="primary">儲存</button></div>
+</form></dialog>
 <script src="/console.js"></script>
 </body>
 </html>

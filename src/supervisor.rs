@@ -1,188 +1,266 @@
-//! 建立、監看與移除場站內的樁。
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::Duration;
+//! 單一服務管理多場站；管理命令排隊執行，快照鎖不跨 await。
+mod legacy;
+mod lifecycle;
+mod manager;
+mod model;
+mod runtime;
 
-use tokio::sync::watch;
-use tokio::task::JoinHandle;
-use tokio::time::{sleep, timeout};
+use std::sync::{Arc, PoisonError, RwLock};
 
-use crate::charger::actor::{self, ChargerHandle};
-use crate::charger::session::Profile;
-use crate::config::{ChargerGroup, Config, ConfigError, MAX_CHARGERS};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::charger::actor::{ChargerCommand, ControlError};
+use crate::config::{ChargerGroup, Config, ConfigError, Station as SiteConfig};
 use crate::ocpp_log::OcppLog;
+use manager::{Manager, Mutation, Outcome, Request};
+pub use model::{Charger, ChargerPatch, CommandResult, Operation, RuntimeState, Site, SitePatch};
 
-/// 關閉樁時等待送出 close frame 的上限。
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// 一支執行中的樁：規格加上操作入口。
-#[derive(Debug, Clone)]
-pub struct Charger {
-    pub id: String,
-    pub url: String,
-    pub spec: ChargerGroup,
-    pub handle: ChargerHandle,
-    number: usize,
-    /// 樁的 Task 結束後，發送端會被丟棄。
-    running: watch::Receiver<()>,
-}
-
-/// 無法新增樁的原因。
+/// 管理操作的失敗原因。
 #[derive(Debug, thiserror::Error)]
-pub enum AddError {
+pub enum ManagementError {
     #[error(transparent)]
     Invalid(#[from] ConfigError),
-    #[error("場站最多 {MAX_CHARGERS} 支樁")]
+    #[error("全服務最多 50 支樁")]
     Full,
+    #[error("找不到場站")]
+    UnknownSite,
+    #[error("找不到這支樁")]
+    UnknownCharger,
+    #[error("場站 ID 已存在")]
+    DuplicateSite,
+    #[error("請指定目標場站")]
+    SiteRequired,
+    #[error("請先停止 Runtime 再修改設備")]
+    MustStop,
+    #[error("服務正在關閉")]
+    Closing,
+    #[error("Runtime 關閉逾時，已強制回收")]
+    Timeout,
+    #[error("設備命令回覆逾時")]
+    CommandTimeout,
+    #[error("Runtime 異常：{0}")]
+    Task(String),
+    #[error(transparent)]
+    Control(#[from] ControlError),
 }
 
-/// 執行中的場站。樁的清單可以增減，但每支樁的狀態仍只屬於自己的 Task。
+/// 舊單站介面的錯誤型別別名。
+pub type AddError = ManagementError;
+
+/// 服務入口。管理工作經有界佇列交給單一擁有者；HTTP 取消不會中斷已接收的修改。
 #[derive(Debug)]
-pub struct Station {
-    config: Config,
-    /// 依編號排列；鎖只在讀取或修改清單時短暫持有，不跨 `.await`。
-    chargers: RwLock<Vec<Charger>>,
+pub struct Simulator {
+    commands: mpsc::Sender<Request>,
+    sites: Arc<RwLock<Vec<Site>>>,
+    done: watch::Receiver<bool>,
+    closing: std::sync::atomic::AtomicBool,
     pub log: Arc<OcppLog>,
 }
 
-impl Station {
-    /// 依設定啟動所有樁，速度由 `ramp_up_per_second` 控制。
+impl Simulator {
+    /// 驗證整份設定，啟動各站設備，並建立管理工作迴圈。
     ///
     /// # Errors
-    /// 設定內的樁不合法或超過上限；[`Config::parse`] 已驗證過的設定不會發生。
-    pub async fn start(config: Config) -> Result<Self, AddError> {
-        let groups = config.station.chargers.clone();
-        let station = Self {
-            config,
-            chargers: RwLock::default(),
-            log: Arc::default(),
-        };
-        for group in &groups {
-            station.add(group).await?;
+    /// 設定不合法或超過全服務額度。
+    pub async fn start(config: Config) -> Result<Arc<Self>, ManagementError> {
+        config.validate()?;
+        let sites = Arc::new(RwLock::default());
+        let log: Arc<OcppLog> = Arc::default();
+        let mut manager = Manager::new(config.simulation, sites.clone(), log.clone());
+        for site in config.sites {
+            manager.create(site).await?;
         }
-        Ok(station)
+        let (commands, receiver) = mpsc::channel(64);
+        let (done_tx, done) = watch::channel(false);
+        tokio::spawn(async move {
+            manager.run(receiver).await;
+            done_tx.send_replace(true);
+        });
+        Ok(Arc::new(Self {
+            commands,
+            sites,
+            done,
+            closing: false.into(),
+            log,
+        }))
     }
 
-    /// 新增 `group.count` 支樁並回傳 ID，使用最小的可用編號。重新啟動後不保留。
-    ///
-    /// # Errors
-    /// 規格不合法，或新增後會超過樁數上限；此時不會新增任何樁。
-    pub async fn add(&self, group: &ChargerGroup) -> Result<Vec<String>, AddError> {
-        group.validate()?;
-        if group.count > MAX_CHARGERS.saturating_sub(self.read().len()) {
-            return Err(AddError::Full);
-        }
-        let pause = Duration::from_secs(1) / self.config.simulation.ramp_up_per_second;
-        let mut ids = Vec::new();
-        for _ in 0..group.count {
-            if !self.read().is_empty() {
-                sleep(pause).await;
-            }
-            ids.push(self.spawn(group)?);
-        }
-        Ok(ids)
-    }
-
-    /// 移除一支樁並等待它斷線；找不到時回傳 `false`。只影響模擬器，不會刪除 CSMS 的資料。
-    pub async fn remove(&self, id: &str) -> bool {
-        let removed = {
-            let mut chargers = self.write();
-            let index = chargers.iter().position(|charger| charger.id == id);
-            index.map(|index| chargers.remove(index))
-        };
-        match removed {
-            Some(charger) => {
-                stop(vec![charger]).await;
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// 關閉所有樁。
-    pub async fn shutdown(&self) {
-        let chargers = std::mem::take(&mut *self.write());
-        stop(chargers).await;
-    }
-
-    /// 目前所有樁的清單。
-    pub fn chargers(&self) -> Vec<Charger> {
-        self.read().clone()
-    }
-
-    pub fn find(&self, id: &str) -> Option<Charger> {
-        self.read().iter().find(|charger| charger.id == id).cloned()
-    }
-
-    fn spawn(&self, spec: &ChargerGroup) -> Result<String, AddError> {
-        let mut chargers = self.write();
-        if chargers.len() >= MAX_CHARGERS {
-            return Err(AddError::Full);
-        }
-        // 清單依編號排序，第一個「編號不等於位置 + 1」的地方就是空號。
-        let index = (0..chargers.len())
-            .find(|&index| chargers[index].number != index + 1)
-            .unwrap_or(chargers.len());
-        let number = index + 1;
-        let id = format!("{}-CP{number:03}", self.config.station.id);
-        let base_url = self.config.simulation.csms_url.trim_end_matches('/');
-        let url = format!("{base_url}/{id}");
-        let profile = Profile {
-            vendor: spec.vendor.clone(),
-            model: spec.model.clone(),
-            connectors: spec.connectors,
-            default_heartbeat: Duration::from_secs(self.config.station.heartbeat_interval.into()),
-        };
-        // 每支樁用不同 seed，重連 jitter 才會錯開。
-        let seed = self.config.simulation.seed.wrapping_add(index as u64);
-        let (handle, task) = actor::spawn(&id, url.clone(), seed, profile, self.log.clone());
-        let charger = Charger {
-            running: watch_task(id.clone(), task),
-            spec: spec.clone(),
-            id: id.clone(),
-            url,
-            handle,
-            number,
-        };
-        chargers.insert(index, charger);
-        Ok(id)
-    }
-
-    /// 清單的修改都是單一步驟，panic 不會留下半套資料，因此忽略 poison。
-    fn read(&self) -> RwLockReadGuard<'_, Vec<Charger>> {
-        self.chargers.read().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn write(&self) -> RwLockWriteGuard<'_, Vec<Charger>> {
-        self.chargers
-            .write()
+    /// 場站清單快照；設備狀態透過各自 Handle 即時讀取。
+    pub fn sites(&self) -> Vec<Site> {
+        self.sites
+            .read()
             .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 全服務設備清單。
+    pub fn chargers(&self) -> Vec<Charger> {
+        self.sites()
+            .into_iter()
+            .flat_map(|site| site.chargers)
+            .collect()
+    }
+
+    /// 依全域唯一的 Charger ID 查詢。
+    pub fn find(&self, id: &str) -> Option<Charger> {
+        self.chargers().into_iter().find(|charger| charger.id == id)
+    }
+
+    /// 建立場站，允許空設備清單。
+    ///
+    /// # Errors
+    /// ID 重複、設定不合法、超額或服務關閉。
+    pub async fn create_site(&self, site: SiteConfig) -> Result<(), ManagementError> {
+        self.request(Mutation::Create(site)).await.map(|_| ())
+    }
+
+    /// 修改場站名稱與描述。
+    ///
+    /// # Errors
+    /// 場站不存在或服務關閉。
+    pub async fn update_site(&self, id: &str, patch: SitePatch) -> Result<(), ManagementError> {
+        self.request(Mutation::UpdateSite(id.to_owned(), patch))
+            .await
+            .map(|_| ())
+    }
+
+    /// 關閉並移除場站設備；不刪除 CSMS 資料。
+    ///
+    /// # Errors
+    /// 場站不存在、關閉異常或服務關閉。
+    pub async fn remove_site(&self, id: &str) -> Result<(), ManagementError> {
+        self.request(Mutation::RemoveSite(id.to_owned()))
+            .await
+            .map(|_| ())
+    }
+
+    /// 在指定站新增一組設備；None 僅在恰有一站時可用。
+    ///
+    /// # Errors
+    /// 目標站不明、設定不合法、超額或服務關閉。
+    pub async fn add(
+        &self,
+        site: Option<&str>,
+        group: ChargerGroup,
+    ) -> Result<Vec<String>, ManagementError> {
+        match self
+            .request(Mutation::Add(site.map(str::to_owned), group))
+            .await?
+        {
+            Outcome::Ids(ids) => Ok(ids),
+            _ => Err(ManagementError::Task("新增設備結果不符".into())),
+        }
+    }
+
+    /// 移除設備並等待 Runtime 回收。
+    ///
+    /// # Errors
+    /// 設備不存在、回收異常或服務關閉。
+    pub async fn remove(&self, id: &str) -> Result<(), ManagementError> {
+        self.request(Mutation::Remove(id.to_owned()))
+            .await
+            .map(|_| ())
+    }
+
+    /// 僅在停止後，原子套用單樁設定。
+    ///
+    /// # Errors
+    /// 尚未停止、設定不合法、設備不存在或服務關閉。
+    pub async fn update_charger(
+        &self,
+        id: &str,
+        patch: ChargerPatch,
+    ) -> Result<(), ManagementError> {
+        self.request(Mutation::UpdateCharger(id.to_owned(), patch))
+            .await
+            .map(|_| ())
+    }
+
+    /// 執行單樁 Runtime 或連線操作。
+    ///
+    /// # Errors
+    /// 設備不存在、Runtime 異常、命令失敗或服務關閉。
+    pub async fn operate(&self, id: &str, operation: Operation) -> Result<(), ManagementError> {
+        self.request(Mutation::Operate(id.to_owned(), operation))
+            .await
+            .map(|_| ())
+    }
+
+    /// 只操作指定站的設備，回報逐樁結果。
+    ///
+    /// # Errors
+    /// 場站不存在或服務關閉。
+    pub async fn batch(
+        &self,
+        site: &str,
+        operation: Operation,
+    ) -> Result<Vec<CommandResult>, ManagementError> {
+        match self
+            .request(Mutation::Batch(site.to_owned(), operation))
+            .await?
+        {
+            Outcome::Batch(results) => Ok(results),
+            _ => Err(ManagementError::Task("批次結果不符".into())),
+        }
+    }
+
+    /// 直接投遞設備命令，不阻塞其他樁的狀態或網路處理。
+    ///
+    /// # Errors
+    /// 設備不存在、服務關閉、命令失敗或逾時。
+    pub async fn send(&self, id: &str, command: ChargerCommand) -> Result<(), ManagementError> {
+        if self.is_closing() {
+            return Err(ManagementError::Closing);
+        }
+        let charger = self.find(id).ok_or(ManagementError::UnknownCharger)?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            charger.handle.send(command),
+        )
+        .await
+        .map_err(|_| ManagementError::CommandTimeout)??;
+        Ok(())
+    }
+
+    /// 拒絕新工作，回收全部設備與管理迴圈。
+    pub async fn shutdown(&self) {
+        if !self.closing.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let commands = self.commands.clone();
+            tokio::spawn(async move {
+                let (reply, _) = oneshot::channel();
+                if commands
+                    .send(Request {
+                        mutation: Mutation::Shutdown,
+                        reply,
+                    })
+                    .await
+                    .is_err()
+                {
+                    tracing::debug!("管理迴圈已結束");
+                }
+            });
+        }
+        let mut done = self.done.clone();
+        if done.wait_for(|finished| *finished).await.is_err() {
+            tracing::error!("管理迴圈異常結束");
+        }
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closing.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    async fn request(&self, mutation: Mutation) -> Result<Outcome, ManagementError> {
+        if self.is_closing() {
+            return Err(ManagementError::Closing);
+        }
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .send(Request { mutation, reply })
+            .await
+            .map_err(|_| ManagementError::Closing)?;
+        result.await.map_err(|_| ManagementError::Closing)?
     }
 }
 
-/// 單支樁 panic 時留下紀錄，其他樁不受影響。
-fn watch_task(id: String, task: JoinHandle<()>) -> watch::Receiver<()> {
-    let (running, receiver) = watch::channel(());
-    tokio::spawn(async move {
-        if let Err(error) = task.await {
-            tracing::error!(charge_point_id = id, %error, "樁的 Task 異常結束");
-        }
-        drop(running);
-    });
-    receiver
-}
-
-/// 丟棄操作入口讓樁自行結束，並等待到期限為止。
-async fn stop(chargers: Vec<Charger>) {
-    let running: Vec<_> = chargers
-        .into_iter()
-        .map(|charger| charger.running)
-        .collect();
-    let finished = async {
-        for mut receiver in running {
-            while receiver.changed().await.is_ok() {}
-        }
-    };
-    if timeout(SHUTDOWN_TIMEOUT, finished).await.is_err() {
-        tracing::warn!("部分樁未在期限內關閉");
-    }
-}
+pub use legacy::Station;

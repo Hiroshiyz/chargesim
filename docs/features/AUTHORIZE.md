@@ -11,7 +11,7 @@ Profile：Core。CALL 方向：CP → CS。專案範圍：PRD 必要。本文件
 
 ## 流程與責任
 
-依 PRD，RFID／AutoCharge 插槍後進 Preparing，再送 Authorize；AutoCharge 使用已決定的 VID:+MAC，token 僅取自 tokens.csv。Accepted 使該次啟動具備進入 StartTransaction 的授權條件，不直接視為交易建立。拒絕時維持 Preparing，2 分鐘後拔槍；拔槍後才到的 Accepted 不得啟動交易。同一 idTag 同時充電的限制由 CSMS 判斷（[ADR-0002](../adr/0002-station-scope-and-charger-independence.md)）；任何非 Accepted 的 idTagInfo（含 `ConcurrentTx`）都走拒絕流程。App 流程另見 RemoteStartTransaction，不自行加上一筆 Authorize。
+依 PRD，RFID／AutoCharge 插槍後進 Preparing，再送 Authorize；AutoCharge 使用已決定的 VID:+MAC，token 僅取自 tokens.csv。Accepted 使該次啟動具備進入 StartTransaction 的授權條件，不直接視為交易建立。拒絕時維持 Preparing，2 分鐘後拔槍；拔槍後才到的 Accepted 不得啟動交易。同一 idTag 同時充電的限制由 CSMS 判斷（[ADR-0003](../adr/0003-multi-site-simulator-service.md)）；任何非 Accepted 的 idTagInfo（含 `ConcurrentTx`）都走拒絕流程。App 流程另見 RemoteStartTransaction，不自行加上一筆 Authorize。
 
 共同的連線世代、ID 配對、30 秒 CALL timeout、註冊 gate、錯誤與取消要求見 [共同協定](OCPP_PROTOCOL.md)。狀態由每樁 owner 提交，IO 與 codec 不修改 domain。尚未定義的分支不得自行填入產品預設值。
 
@@ -54,6 +54,6 @@ Profile：Core。CALL 方向：CP → CS。專案範圍：PRD 必要。本文件
 
 ## 實作前待決事項
 
-授權 expiryDate 判定、parentIdTag 使用、快取與離線授權不在 PRD 已定義範圍。跨樁 token 佔用已決定交由 CSMS 判斷（ADR-0002），不在此待決。
+授權 expiryDate 判定、parentIdTag 使用、快取與離線授權不在 PRD 已定義範圍。跨樁 token 佔用已決定交由 CSMS 判斷（ADR-0003），不在此待決。
 
 參考：[功能盤點與來源](README.md)、[PRD](../PRD.md) §3、[OCPP 規則](../OCPP_RULES.md)。完整 wire 欄位與 Profile 行為仍須以 [OCA OCPP 1.6 套件及勘誤](https://openchargealliance.org/download-ocpp/) 核對。

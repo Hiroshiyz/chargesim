@@ -5,14 +5,14 @@
 A charge point simulator written in Rust. It acts as the communication layer of EV charger firmware: it spawns many virtual charge points, simulates vehicles plugging in, authorization, charging and unplugging, and talks to a Central System (CSMS) over OCPP 1.6J (JSON over WebSocket).
 
 ```text
-chargesim (one process = one station) ──OCPP 1.6J / WebSocket──▶ CSMS
+chargesim (one process = multiple sites) ──OCPP 1.6J / WebSocket──▶ CSMS
 ```
 
 > **Status: early development.** Chargers can connect, register, send heartbeats and report connector status, and can be controlled from a web console. Charging sessions are not implemented yet. See [Roadmap](#roadmap).
 
 ## Goals
 
-- Simulate one charging station per process with up to 50 independent charge points; run several processes for several stations.
+- Manage multiple logical sites in one process, with up to 50 independent charge points across the service; site grouping does not allocate or limit power.
 - Three start modes: AutoCharge (`VID:` + vehicle MAC), RFID, and App (`RemoteStartTransaction`).
 - Persist meter readings and open transactions so restarts continue counting instead of resetting.
 - Signed meter values for Eichrecht (OCMF, ECDSA secp256r1).
@@ -28,6 +28,7 @@ chargesim (one process = one station) ──OCPP 1.6J / WebSocket──▶ CSMS
 | `ws://` connection, registration, heartbeat, status, reconnect | Implemented, tested |
 | TOML config with mixed AC/DC chargers, `run` command | Implemented, tested |
 | REST API and web console: add/remove chargers, plug, fault, disconnect, OCPP log | Implemented |
+| Site CRUD, scoped charger creation, batch Runtime/network operations, stopped-device edits | Implemented, tested |
 | `wss://`, Basic Auth | Not yet |
 | Authorization, transactions, MeterValues, remote commands | Not yet |
 | Terminal UI | Not yet |
@@ -42,10 +43,12 @@ Requirements: Rust stable (edition 2024).
 git clone https://github.com/Hiroshiyz/chargesim.git
 cd chargesim
 cargo run --example fake_csms                          # terminal 1: local fake CSMS
-cargo run -- run --config station.example.toml         # terminal 2: simulator
+cargo run -- run --config simulator.example.toml         # terminal 2: simulator
 ```
 
-Open <http://127.0.0.1:8090> for the web console. To use your own CSMS, copy `station.example.toml` and change `csms_url`. Press Ctrl+C to stop.
+Open <http://127.0.0.1:8090> for the web console. The multi-site example is `simulator.example.toml`; legacy `station.example.toml` remains supported. To use your own CSMS, copy the config and change `csms_url`. Press Ctrl+C to stop.
+
+Stopping a Runtime retains device settings; starting it creates a new Session and sends BootNotification. Dynamic changes are in memory only and are not written back to TOML. Site power remains unavailable until actual metering is implemented.
 
 To get a specific release (no release has been published yet; `v0.1.0` is planned for M1):
 

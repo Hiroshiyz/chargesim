@@ -9,7 +9,7 @@
 - `state_file` 保存電表讀數、未結束交易、每樁私鑰；重啟後沿用，不歸零、不重新產生金鑰。
 - 啟動發現上次未結束交易時，補送 StopTransaction，reason=Reboot。
 - Ctrl+C 先結束進行中交易，再關閉連線。
-- 同一 idTag 同時充電的限制由 CSMS 判斷（[ADR-0002](../adr/0002-station-scope-and-charger-independence.md)），恢復流程不需跨樁協調。
+- 同一 idTag 同時充電的限制由 CSMS 判斷（[ADR-0003](../adr/0003-multi-site-simulator-service.md)），恢復流程不需跨樁協調。
 - 重複啟動沿用相同 SIM 樁 ID；不清空測試環境資料、不提供刪除功能。
 
 ## 資料與流程契約

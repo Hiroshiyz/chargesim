@@ -14,7 +14,7 @@ const DEFAULTS = {
 const NO_RESPONSE = '模擬器沒有回應，畫面是最後一次取得的狀態。';
 
 const $ = (id) => document.getElementById(id);
-const state = { chargers: [], logs: [], selected: null, page: 'chargers', tab: 'control', stale: false };
+const state = { sites: [], site: null, createSite: null, editing: null, editSite: null, chargers: [], logs: [], selected: null, page: 'chargers', tab: 'control', stale: false };
 const openLogs = new Set();
 const drawn = new Map();
 let latest = 0;
@@ -77,12 +77,16 @@ async function run(method, path) {
 }
 
 async function runAll(command) {
-  const failed = [];
-  await Promise.all(state.chargers.map(({ id }) =>
-    request('POST', `${pathOf(id)}/${command}`).catch((error) => failed.push(`${id}：${error.message}`))));
-  showError(failed.join('；'));
+  if (!state.site) { showError('請先選擇一個場站。'); return; }
+  try {
+    const response = await request('POST', `/sites/${encodeURIComponent(state.site)}/${command}`);
+    const results = await response.json();
+    showError(results.filter((r) => !r.success).map((r) => `${r.id}：${r.error}`).join('；'));
+  } catch (error) { showError(error.message); }
   await refresh();
 }
+
+const currentChargers = () => state.chargers.filter((c) => !state.site || c.site_id === state.site);
 
 function logTarget() {
   if (state.page === 'logs') return $('logCharger').value;
@@ -92,14 +96,21 @@ function logTarget() {
 async function refresh() {
   const turn = ++latest, target = logTarget();
   try {
-    const query = target ? `?charger=${encodeURIComponent(target)}` : '';
-    const [chargers, logs] = await Promise.all([
+    const params = new URLSearchParams();
+    if (target) params.set('charger', target);
+    if (state.site) params.set('site_id', state.site);
+    const query = `?${params}`;
+    const [chargers, sites, logs] = await Promise.all([
       request('GET', '/chargers').then((r) => r.json()),
+      request('GET', '/sites').then((r) => r.json()),
       target === null ? [] : request('GET', `/logs${query}`).then((r) => r.json()),
     ]);
     // 較晚發出的查詢才算數，避免舊資料蓋掉新狀態。
     if (turn !== latest) return;
-    Object.assign(state, { chargers, logs, stale: false });
+    Object.assign(state, { chargers, sites, logs, stale: false });
+    if (state.site === null || (state.site && !sites.some((s) => s.id === state.site))) {
+      state.site = sites[0]?.id ?? '';
+    }
     if ($('error').textContent === NO_RESPONSE) showError('');
   } catch {
     if (turn !== latest) return;
@@ -111,6 +122,9 @@ async function refresh() {
 
 function connection(c) {
   if (state.stale) return ['狀態未知', 'gray'];
+  if (c.runtime === 'stopped') return ['Runtime 已停止', 'gray'];
+  if (c.runtime === 'stopping') return ['Runtime 關閉中', 'yellow'];
+  if (c.runtime === 'failed') return ['Runtime 異常', 'red'];
   if (c.connected) return ['已連線', 'green'];
   return c.network ? ['連線中', 'yellow'] : ['模擬斷線', 'red'];
 }
@@ -125,7 +139,7 @@ function listItem(c) {
     { className: 'device', pressed: c.id === state.selected });
   node.append(
     element('div', { className: 'row' }, element('b', { textContent: c.id }), badge(connection(c))),
-    element('small', { textContent: `${c.kind} ${c.max_power_kw} kW · 註冊：${REGISTRATION[c.registration]}` }),
+    element('small', { textContent: `${c.site_id} · ${c.kind} ${c.max_power_kw} kW · 註冊：${REGISTRATION[c.registration]}` }),
     element('small', {}, ...c.connectors.map((status, i) =>
       element('span', { className: STATUS[status][1], textContent: `${i + 1} 號槍 ${STATUS[status][0]}　` }))));
   return node;
@@ -143,7 +157,7 @@ function connectorBox(c, status, number, actions) {
     element('div', { className: 'row' },
       element('h3', { textContent: `${number} 號槍 · ${c.connector_type}` }), badge(statusText(status))),
     element('div', { className: 'actions' }, ...actions.map(([command, label, enabled]) =>
-      button(`${path}/${command}`, label, () => run('POST', `${path}/${command}`), { disabled: !enabled }))));
+      button(`${path}/${command}`, label, () => run('POST', `${path}/${command}`), { disabled: !enabled || c.runtime !== 'running' }))));
 }
 
 const tabs = {
@@ -155,7 +169,7 @@ const tabs = {
     element('p', { className: 'notice', textContent: '啟動與停止充電在 M2 加入。' }),
   ],
   info: (c) => [info([
-    ['連線網址', c.url], ['類型', c.kind], ['額定功率', `${c.max_power_kw} kW`], ['接頭', c.connector_type],
+    ['所屬場站', c.site_id], ['Runtime', c.runtime], ['連線網址', c.url], ['類型', c.kind], ['額定功率', `${c.max_power_kw} kW`], ['接頭', c.connector_type],
     ['廠牌', c.vendor], ['型號', c.model], ['Heartbeat 間隔', `${c.heartbeat_seconds} 秒`],
   ])],
   fault: (c) => {
@@ -164,8 +178,8 @@ const tabs = {
       element('div', { className: 'box' },
         element('div', { className: 'row' }, element('h3', { textContent: '整支樁' }), badge(statusText(c.status))),
         element('div', { className: 'actions' },
-          button(`${path}/fault`, '緊急停止', () => run('POST', `${path}/fault`), { disabled: faulted, className: 'danger' }),
-          button(`${path}/clear-fault`, '故障重置', () => run('POST', `${path}/clear-fault`), { disabled: !faulted }))),
+          button(`${path}/fault`, '緊急停止', () => run('POST', `${path}/fault`), { disabled: faulted || c.runtime !== 'running', className: 'danger' }),
+          button(`${path}/clear-fault`, '故障重置', () => run('POST', `${path}/clear-fault`), { disabled: !faulted || c.runtime !== 'running' }))),
       ...c.connectors.map((status, i) => connectorBox(c, status, i + 1, [
         ['fault', '注入故障', status !== 'Faulted'],
         ['clear-fault', '清除故障', status === 'Faulted' && !faulted],
@@ -183,8 +197,11 @@ function detail(c) {
     element('div', { className: 'row' }, element('h2', { textContent: c.id }), badge(connection(c))),
     element('small', { textContent: `${c.kind} ${c.max_power_kw} kW · BootNotification：${REGISTRATION[c.registration]}` }),
     element('div', { className: 'actions' },
-      c.network ? button('network', '模擬斷線', () => run('POST', `${path}/disconnect`))
-                : button('network', '恢復連線', () => run('POST', `${path}/connect`)),
+      c.runtime === 'running' ? button('stop', '停止 Runtime', () => run('POST', `${path}/stop`))
+        : button('start', '啟動 Runtime', () => run('POST', `${path}/start`)),
+      button('edit', '編輯設備', () => openCreate(c, true), { disabled: c.runtime !== 'stopped' }),
+      c.network ? button('network', '模擬斷線', () => run('POST', `${path}/disconnect`), { disabled: c.runtime !== 'running' })
+                : button('network', '恢復連線', () => run('POST', `${path}/connect`), { disabled: c.runtime !== 'running' }),
       button('copy', '複製', () => openCreate(c)),
       button('delete', '刪除', () => {
         if (confirm(`從模擬器移除 ${c.id}？CSMS 上的資料不會被刪除。`)) run('DELETE', path);
@@ -214,9 +231,9 @@ function logRows(logs) {
 }
 
 function renderLogs() {
-  draw('logCharger', state.chargers.map((c) => c.id), () => {
+  draw('logCharger', currentChargers().map((c) => c.id), () => {
     const value = $('logCharger').value;
-    return [new Option('全部', ''), ...state.chargers.map((c) => new Option(c.id, c.id, false, c.id === value))];
+    return [new Option('全部', ''), ...currentChargers().map((c) => new Option(c.id, c.id, false, c.id === value))];
   });
   const text = $('logText').value.trim().toLowerCase();
   const logs = state.logs.filter((log) => `${log.action ?? ''} ${log.message_id}`.toLowerCase().includes(text));
@@ -224,7 +241,13 @@ function renderLogs() {
 }
 
 function render() {
-  const { chargers, page, stale } = state;
+  const { page, stale } = state;
+  const chargers = currentChargers();
+  draw('siteSelect', [state.sites.map((s) => [s.id, s.name]), state.site], () => [
+    new Option('全部場站', '', false, !state.site),
+    ...state.sites.map((s) => new Option(`${s.name} (${s.id})`, s.id, false, s.id === state.site)),
+  ]);
+  $('add').disabled = !state.site || stale;
   if (!chargers.some((c) => c.id === state.selected)) state.selected = chargers[0]?.id ?? null;
   document.querySelectorAll('[data-view]').forEach((view) => { view.hidden = view.dataset.view !== page; });
   document.querySelectorAll('[data-page]').forEach((item) => {
@@ -237,10 +260,12 @@ function render() {
     ['已連線', stale ? '—' : chargers.filter((c) => c.connected).length],
     ['已插槍', connectors.filter((s) => s === 'Preparing').length],
     ['故障槍口', connectors.filter((s) => s === 'Faulted').length],
+    ['總輸出功率', '尚未提供'],
   ];
   draw('stats', stats, () => stats.map(([name, value]) =>
     element('div', {}, element('small', { textContent: name }), element('b', { textContent: value }))));
   if (page === 'logs') renderLogs();
+  if (page === 'sites') renderSites();
   if (page !== 'chargers') return;
   const visible = chargers.filter(matches);
   draw('list', [visible, state.selected, stale], () => visible.length ? visible.map(listItem)
@@ -254,26 +279,44 @@ function fill(values) {
 }
 
 // 複製只帶入規格，不帶入連線、插槍或故障狀態。
-function openCreate(source) {
+function openCreate(source, editing = false) {
+  if (!editing && !state.site) { showError('請先選擇目標場站。'); return; }
+  state.editing = editing ? source.id : null;
+  state.createSite = state.site;
   $('createForm').reset();
   fill(source ? { ...specOf(source), kind: source.kind } : DEFAULTS.DC);
+  $('createTitle').textContent = editing ? `編輯 ${source.id}` : `新增至 ${state.site}`;
+  $('countField').hidden = editing;
+  $('createForm').elements.count.disabled = editing;
+  $('connectionFields').hidden = !editing;
+  $('createForm').elements.csms_url.disabled = !editing;
+  $('createForm').elements.heartbeat_interval.disabled = !editing;
   $('createError').hidden = true;
   $('create').showModal();
 }
 
 function specOf(c) {
   const { max_power_kw, connector_type, vendor, model } = c;
-  return { connectors: c.connectors.length, max_power_kw, connector_type, vendor, model };
+  return { connectors: c.configured_connectors, max_power_kw, connector_type, vendor, model,
+    csms_url: c.csms_url, heartbeat_interval: c.heartbeat_interval };
 }
 
 $('createForm').onsubmit = async (event) => {
   event.preventDefault();
   const spec = Object.fromEntries(new FormData(event.target));
-  for (const name of ['count', 'connectors', 'max_power_kw']) spec[name] = Number(spec[name]);
+  for (const name of ['count', 'connectors', 'max_power_kw', 'heartbeat_interval']) {
+    if (name in spec) spec[name] = Number(spec[name]);
+  }
   $('submit').disabled = true;
   try {
-    const ids = await (await request('POST', '/chargers', spec)).json();
-    Object.assign(state, { selected: ids[0], page: 'chargers' });
+    if (state.editing) {
+      await request('PATCH', pathOf(state.editing), spec);
+      state.selected = state.editing;
+    } else {
+      const ids = await (await request('POST', `/sites/${encodeURIComponent(state.createSite)}/chargers`, spec)).json();
+      state.selected = ids[0];
+    }
+    state.page = 'chargers';
     $('search').value = '';
     $('create').close();
     await refresh();
@@ -290,11 +333,65 @@ $('cancel').onclick = () => $('create').close();
 $('search').oninput = render;
 $('logText').oninput = render;
 $('logCharger').onchange = refresh;
-$('offAll').onclick = () => { if (confirm('讓所有充電樁斷線？')) runAll('disconnect'); };
+$('offAll').onclick = () => { if (confirm(`讓 ${state.site || '所選場站'} 的充電樁斷線？`)) runAll('disconnect'); };
+$('startAll').onclick = () => runAll('start');
+$('stopAll').onclick = () => { if (confirm(`停止 ${state.site || '所選場站'} 的全部 Runtime？`)) runAll('stop'); };
 $('onAll').onclick = () => runAll('connect');
 document.querySelectorAll('[data-page]').forEach((item) => {
   item.onclick = () => { state.page = item.dataset.page; state.logs = []; render(); refresh(); };
 });
+
+function renderSites() {
+  draw('sites', [state.sites, state.site], () => state.sites.length ? state.sites.map((site) =>
+    element('article', { className: 'box' },
+      element('h2', { textContent: `${site.name} · ${site.id}` }),
+      element('p', { textContent: site.description }),
+      element('p', { textContent: `${site.charger_count} 支樁 · ${site.connected_count} 已連線 · ${site.accepted_count} 已註冊 · ${site.running_count} 運行 · ${site.stopped_count} 停止 · ${site.failed_count} 異常 · ${site.stopping_count} 關閉中` }),
+      element('small', { textContent: `總功率：${site.total_power_kw === null ? '尚未提供' : `${site.total_power_kw} kW`} · 建立 ${site.created_at} · 更新 ${site.updated_at}` }),
+      element('div', { className: 'actions' },
+        button(`site-${site.id}`, '查看充電樁', () => { state.site = site.id; state.page = 'chargers'; refresh(); }),
+        button(`edit-${site.id}`, '編輯場站', () => openSite(site)),
+        button(`delete-${site.id}`, '刪除場站', () => {
+          if (confirm(`移除 ${site.name} 與 ${site.charger_count} 支樁？會關閉相關連線，CSMS 資料保留。`)) {
+            run('DELETE', `/sites/${encodeURIComponent(site.id)}`);
+          }
+        }, { className: 'danger' })))) : [element('p', { textContent: '尚無場站，請先新增場站。' })]);
+}
+
+function openSite(site) {
+  state.editSite = site?.id ?? null;
+  const form = $('siteForm');
+  form.reset();
+  for (const name of ['id', 'name', 'description', 'heartbeat_interval']) {
+    if (site) form.elements[name].value = site[name];
+  }
+  form.elements.id.readOnly = Boolean(site);
+  form.elements.heartbeat_interval.disabled = Boolean(site);
+  $('siteTitle').textContent = site ? '編輯場站' : '新增場站';
+  $('siteError').hidden = true;
+  $('siteDialog').showModal();
+}
+
+$('siteSelect').onchange = (event) => {
+  state.site = event.target.value; state.selected = null; state.logs = [];
+  $('logCharger').value = ''; refresh();
+};
+$('addSite').onclick = () => openSite();
+$('cancelSite').onclick = () => $('siteDialog').close();
+$('siteForm').onsubmit = async (event) => {
+  event.preventDefault();
+  const values = Object.fromEntries(new FormData(event.target));
+  const id = state.editSite;
+  const body = id ? { name: values.name, description: values.description }
+    : { ...values, heartbeat_interval: Number(values.heartbeat_interval), chargers: [] };
+  $('saveSite').disabled = true;
+  try {
+    await request(id ? 'PATCH' : 'POST', id ? `/sites/${encodeURIComponent(id)}` : '/sites', body);
+    if (!id) { state.site = values.id; state.page = 'chargers'; }
+    $('siteDialog').close(); await refresh();
+  } catch (error) { $('siteError').textContent = error.message; $('siteError').hidden = false; }
+  finally { $('saveSite').disabled = false; }
+};
 
 (async function poll() {
   await refresh();

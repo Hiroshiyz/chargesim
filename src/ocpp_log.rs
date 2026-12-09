@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use crate::ocpp::message::{OcppMessage, parse_ocpp_message};
 
-/// 全場站保留的筆數；超過時丟棄最舊的。
+/// 全服務保留的筆數；超過時丟棄最舊的。
 const CAPACITY: usize = 1000;
 const MASK: &str = "***";
 
@@ -35,6 +35,7 @@ pub struct Entry {
     pub sequence: u64,
     pub time: String,
     pub charger_id: String,
+    pub site_id: String,
     pub direction: Direction,
     pub kind: Kind,
     /// 回覆本身不帶 action，由對應的 CALL 找出；找不到時為 `None`。
@@ -56,6 +57,18 @@ pub struct OcppLog {
 impl OcppLog {
     /// 記錄一筆收到或送出的訊框。
     pub fn record(&self, charger_id: &str, direction: Direction, text: &str, at: DateTime<Utc>) {
+        self.record_for(("", charger_id), direction, text, at);
+    }
+
+    /// 記錄來源站與樁，設備移除後仍可依來源查詢。
+    pub fn record_for(
+        &self,
+        source: (&str, &str),
+        direction: Direction,
+        text: &str,
+        at: DateTime<Utc>,
+    ) {
+        let (site_id, charger_id) = source;
         let (kind, action, message_id, mut payload) = describe(text);
         mask(&mut payload);
         let mut entries = self.lock();
@@ -72,6 +85,7 @@ impl OcppLog {
             sequence: entries.back().map_or(1, |entry| entry.sequence + 1),
             time: at.to_rfc3339_opts(SecondsFormat::Millis, true),
             charger_id: charger_id.to_owned(),
+            site_id: site_id.to_owned(),
             direction,
             kind,
             action: action.or_else(|| call.and_then(|call| call.action.clone())),
@@ -88,9 +102,20 @@ impl OcppLog {
 
     /// 由新到舊列出紀錄；`charger_id` 為 `None` 時包含所有樁。
     pub fn recent(&self, charger_id: Option<&str>, limit: usize) -> Vec<Entry> {
+        self.filtered(None, charger_id, limit)
+    }
+
+    /// 場站與樁條件取交集，再套用筆數上限。
+    pub fn filtered(
+        &self,
+        site_id: Option<&str>,
+        charger_id: Option<&str>,
+        limit: usize,
+    ) -> Vec<Entry> {
         self.lock()
             .iter()
             .rev()
+            .filter(|entry| site_id.is_none_or(|id| entry.site_id == id))
             .filter(|entry| charger_id.is_none_or(|id| entry.charger_id == id))
             .take(limit)
             .cloned()

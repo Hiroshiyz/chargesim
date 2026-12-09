@@ -101,7 +101,7 @@ PR 說明需包含：
 
 ## 架構決策
 
-改變 [ARCHITECTURE](docs/ARCHITECTURE.md) 的責任邊界、Task 模型或跨模組契約時，先在 [docs/adr/](docs/adr/README.md) 新增一份 ADR，核准後再實作。已核准的 ADR 不直接改寫；決策改變時新增一份並把舊的標為 Superseded。
+改變 [ARCHITECTURE](docs/ARCHITECTURE.md) 的責任邊界、Task 模型或跨模組契約時，先在 [docs/adr/](docs/adr/README.md) 新增一份 ADR，核准後再實作。已核准的決策不擅自更改；經維護者確認後可整併文件並移除過時 ADR，保留仍有效規則、更新所有引用，歷史由 Git 追溯。ADR 編號不重用。
 
 ## 版本與發布
 

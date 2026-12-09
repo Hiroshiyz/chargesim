@@ -95,7 +95,7 @@ OCPP-J 1.6 §4.2.3 定義的 errorCode（須核對完整定義）：
 ## 授權與交易識別
 
 - `idTag` 為 CiString20（最多 20 字元），比對不分大小寫。
-- `IdTagInfo.status`：`Accepted`、`Blocked`、`Expired`、`Invalid`、`ConcurrentTx`。依 [ADR-0002](adr/0002-station-scope-and-charger-independence.md)，非 `Accepted` 一律視為授權失敗；跨樁同時充電由 CSMS 以 `ConcurrentTx` 判斷。
+- `IdTagInfo.status`：`Accepted`、`Blocked`、`Expired`、`Invalid`、`ConcurrentTx`。依 [ADR-0003](adr/0003-multi-site-simulator-service.md)，非 `Accepted` 一律視為授權失敗；跨樁同時充電由 CSMS 以 `ConcurrentTx` 判斷。
 - `transactionId` 由 CSMS 在 StartTransaction.conf 分配；充電樁不得自行虛構。CALL message ID 不是交易識別。
 - StartTransaction.conf 的 `idTagInfo` 非 `Accepted` 時，依 `StopTransactionOnInvalidId` 設定決定停止交易或只停止供電（須核對細節）；PRD 尚未決定預設值。
 

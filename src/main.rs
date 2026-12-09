@@ -1,10 +1,9 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::Context;
 use chargesim::api;
 use chargesim::config::Config;
-use chargesim::supervisor::Station;
+use chargesim::supervisor::Simulator;
 use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -53,9 +52,13 @@ async fn run(path: &Path) -> anyhow::Result<()> {
         .with_context(|| format!("無法監聽 {}", config.api.listen))?;
     println!("網頁介面：http://{}", listener.local_addr()?);
 
-    let station = Arc::new(Station::start(config).await?);
+    let station = Simulator::start(config).await?;
+    let shutdown = station.clone();
     axum::serve(listener, api::router(station.clone()))
-        .with_graceful_shutdown(wait_for_ctrl_c())
+        .with_graceful_shutdown(async move {
+            wait_for_ctrl_c().await;
+            shutdown.shutdown().await;
+        })
         .await?;
     println!("正在關閉所有充電樁…");
     station.shutdown().await;

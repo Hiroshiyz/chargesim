@@ -4,9 +4,12 @@
 
 本文件描述**目標架構**，現況以程式為準。M1 已完成每樁狀態 Task、IO Task、supervisor、設定與控制 API；交易、持久化、`--speed` 與 TUI 尚未實作。
 
+多場站管理已核准並實作，見 [ADR-0003](adr/0003-multi-site-simulator-service.md) 與 [多場站 PRD](features/MULTI_SITE_MANAGEMENT.md)。每樁以一個 spawn 內 join 狀態與 IO future，管理層持有 JoinHandle，不建立另一個監看 task。
+
 ## 範圍
 
-- 一個 process 模擬一個場站，內含多支樁；多場站 = 多個 process（[ADR-0002](adr/0002-station-scope-and-charger-independence.md)）。
+- 一個 process／Tokio runtime 管理多個 Site，每站有自己的設備清單；共用一組 API。全服務含停止設備最多 50 支，ramp-up 統一計算（ADR-0003）。
+- Site 只提供管理與統計，不做契約容量、負載平衡、站級限流、電力調度或計費。
 - 樁之間不共享可變狀態，也不做跨樁業務協調。唯讀資料（設定、卡號池）可以 `Arc` 共享。
 
 ## 分層與模組對照
@@ -15,7 +18,7 @@
 | --- | --- | --- | --- |
 | Domain | connector 狀態機、交易、電量與功率計算、車輛模型。純邏輯，不依賴 Tokio 或網路 | `charger/`（狀態機部分）、`vehicle.rs`、`signing.rs` | `charger/connector.rs`（M1 狀態）；`charger.rs` 的電量累加仍是雛形 |
 | OCPP | 訊框與 payload 編解碼、格式驗證、action 模型。同步、無狀態 | `ocpp/` | `src/ocpp/`：codec 與 4 個 action 模型 |
-| Application | 每樁狀態 Task、supervisor、事件與命令路由、計時 | `charger/session.rs`（註冊與 CALL 排程，不做 IO）、`charger/actor.rs`（Task）、`supervisor.rs`、`clock.rs` |
+| Application | 每樁狀態 Task、supervisor、事件與命令路由、計時 | `charger/session.rs`（註冊與 CALL 排程，不做 IO）、`charger/actor.rs`（Task）、`supervisor.rs`、`supervisor/`、`clock.rs` |
 | Infrastructure | WebSocket IO Task、state_file、設定載入、TUI、REST API、metrics、log | `transport/`、`state.rs`、`config.rs`、`tui/`、`api.rs`、`web/`、`metrics.rs` | `transport/`、`config.rs`、`api.rs`、`web/` 已實作 |
 
 依賴方向：Infrastructure → Application → Domain／OCPP。Domain 不得 import Tokio、WebSocket 或 OCPP wire 型別以外的基礎設施；OCPP codec 不得改變業務狀態。跨層搬移檔案需在 PR 說明理由。
@@ -23,7 +26,7 @@
 ## 執行元件
 
 ```text
-Supervisor：建立／監看下列 Task，處理 Ctrl+C
+Simulator 管理佇列：管理多 Site，持有各樁 JoinHandle，處理 Ctrl+C
 
 CLI / TUI / REST ──ChargerCommand──────────► 每樁狀態 Task ◄── 計時事件
                  ◄──快照（request/reply）───      │   ▲
@@ -36,12 +39,17 @@ Central System ◄────────WebSocket────────► �
 
 ### Supervisor
 
-- 讀取並驗證設定，載入卡號池與 state_file，依 `ramp_up_per_second` 逐步建立各樁的狀態 Task 與 IO Task。
-- 持有所有樁的命令 Channel 傳送端，讓 CLI／TUI／REST 依 Charge Point ID 路由。
-- 監看 Task 結束：某樁 Task panic 或意外結束時，記錄錯誤並標記該樁失效，不影響其他樁。是否自動重建該樁待決。
-- 處理 Ctrl+C：通知各樁停止接受新充電工作、結束進行中交易，等候完成或達到關閉期限（PRD §7）後回收所有 Task。
+- `Simulator` 是服務入口，`supervisor/manager.rs` 唯一擁有管理資料；經有界 mpsc 序列化建立、刪除、編輯、Runtime 啟停，已接收工作不因 HTTP 取消而中止。
+- Site／Charger metadata 快照使用短 RwLock；設備狀態仍透過各樁 Channel／watch 快照讀取，沒有鎖跨 await。舊 `Station` Rust 入口以 facade 委派同一套流程。
+- stop 明確通知狀態處理結束，等待 IO 退出；15 秒後 abort 並 await，外部 handle clone 不妨礙回收。ID 和額度只在回收後釋放；stop 保留設定，start 是冷啟動 Session 並重新 Boot。
+- 站級批次操作回逐樁結果，停止／連線最多並行 8 支；管理操作序列化期間其他樁的 Heartbeat／OCPP 照常運作。
 
-### 每樁狀態 Task（[ADR-0001](adr/0001-charger-state-task-and-io-task.md)）
+- 讀取並驗證所有站的設定，卡號池與 state_file 完成後再載入，依 `ramp_up_per_second` 逐步建立各樁的狀態 Task 與 IO Task。
+- 持有所有樁的命令 Channel 傳送端，讓 CLI／TUI／REST 依 Charge Point ID 路由。
+- 辨識 Task 結束：狀態處理 Channel 關閉後 API 回報 failed，JoinHandle 在 stop／移除／重啟時回收並回報異常，不影響其他樁。不自動重建失敗設備。
+- 處理 Ctrl+C：先拒絕新的管理工作並回收所有設備，再結束 API。未來加入交易後，須在回收前補齊停止／保存流程，交易關閉期限仍見 PRD §7。
+
+### 每樁狀態 Task（[ADR-0003](adr/0003-multi-site-simulator-service.md)）
 
 - 唯一擁有該樁的註冊狀態、connector、交易、pending CALL、業務計時。依序消費事件並執行狀態轉移。
 - 外部只能透過 Channel 送事件或命令；讀取狀態用快照或 request/reply（`oneshot`），不得取得可修改的引用。
