@@ -37,7 +37,7 @@ chargesim（一個 process = 多個 Site，各有獨立 Charger） ──OCPP 1.
 | 資料區隔 | 模擬物件使用 party_id `SIM`、ID 前綴 `SIM` |
 | Eichrecht | 模擬簽章電表值（OCMF，ECDSA secp256r1） |
 | 設定檔 | TOML |
-| UI | CLI、網頁控制台（[UI_SPEC](UI_SPEC.md)）、Ratatui 終端機介面 |
+| UI | CLI、網頁控制台（[Simulator Console](features/SIMULATOR_CONSOLE.md)）、Ratatui 終端機介面 |
 | OCPP 實作 | 訊息層用 serde 自行實作，不使用現成 OCPP crate |
 
 ## 3. 模擬器規格
@@ -202,8 +202,8 @@ chargesim report --last
 ```
 
 - Ratatui TUI：上方場站資訊、左側樁列表、右側槍口狀態、下方事件 log；鍵盤 `p` 插槍、`u` 拔槍、`f` 故障、`d` 斷線、`q` 離開。
-- 控制 REST API（:8090）：Site CRUD、站級批次 Runtime／連線操作、指定站建樁、查詢／編輯／移除樁、Runtime 啟停、插拔槍、故障與 OCPP 訊息紀錄。路徑見 [UI_SPEC](UI_SPEC.md) §5。
-- 網頁介面：`GET /` 顯示工程測試控制台，使用同一組 REST API，規格見 [UI_SPEC](UI_SPEC.md)。API 沒有登入機制，預設只監聽本機。
+- 控制 REST API（:8090）：Site CRUD、站級批次 Runtime／連線操作、指定站建樁、查詢／編輯／移除樁、Runtime 啟停、插拔槍、故障與 OCPP 訊息紀錄。路徑見 [多場站管理](features/MULTI_SITE_MANAGEMENT.md) §6。
+- 網頁介面：`GET /` 顯示工程測試控制台，使用同一組 REST API，規格見 [Simulator Console](features/SIMULATOR_CONSOLE.md)。API 沒有登入機制，預設只監聽本機。
 - 多站共用 `[api] listen`；只有另外部署多個服務時才需要不同 port。
 - Runtime stop 與模擬斷線不同：stop 回收設備 task，保留設定及最後快照；start 重新建立 Session 並 Boot。僅停止後可修改規格／CSMS URL／Heartbeat 預設；ID 和 site_id 不可就地更改。動態變更不寫回 TOML，無資料庫遷移。
 - Site 統計區分 Runtime、WebSocket、OCPP 註冊；總功率只來自真實量測，目前回 null。不得按 Site 自動限流或分配功率。

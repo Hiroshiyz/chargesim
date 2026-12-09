@@ -64,6 +64,8 @@ CP = Charge Point；CS = Central System（本專案的 CSMS）；方向表示 CA
 
 ## 跨 action 功能與建議順序
 
+管理介面的儀表板、場站樹、OCPP Live Console 與設定 Drawer 見 [Simulator Console](SIMULATOR_CONSOLE.md)，不擴大 OCPP action 支援範圍。
+
 管理架構見 [多場站管理](MULTI_SITE_MANAGEMENT.md)（Accepted，2026-12-09）與 [ADR-0003](../adr/0003-multi-site-simulator-service.md)。Site CRUD、Runtime 操作與 UI 已實作；MS-01～MS-15 的實際覆蓋與後續量測／交易限制見該文件 §11，不增加 OCPP action 支援範圍。
 
 | 順序 | 功能 | 完成條件 |

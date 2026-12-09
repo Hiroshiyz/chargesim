@@ -199,7 +199,7 @@ CSMS「可獨立控制每支樁」的本次驗收先涵蓋既有已支援流程�
 | 5 | `src/api.rs`、`src/ocpp_log.rs` | Site CRUD／統計／批次、site_id 回應和篩選、設備編輯／Runtime 操作、歷史 log 來源 |
 | 6 | `web/index.html`、`web/console.js` | 在既有控制台加入站層級，保留樁詳情與命令，標明未知量測 |
 | 7 | `tests/charger_online.rs`、新增管理層／API 測試 | 重用本機假 CSMS，補 MS 案例與既有回歸；必要時抽共用 fixture，不重做測試框架 |
-| 8 | `.AGENT.md`、PRD、ARCHITECTURE、UI_SPEC、TESTING、README | 核准與實作時同步修正單場站描述和真實功能進度 |
+| 8 | `.AGENT.md`、PRD、ARCHITECTURE、SIMULATOR_CONSOLE、TESTING、README | 核准與實作時同步修正單場站描述和真實功能進度 |
 
 不重寫 OCPP codec、Session 註冊／CALL 排程、單樁狀態機、功率與電量演算法；不新增站級電力控制器、資料庫或框架。
 
@@ -224,3 +224,5 @@ CSMS「可獨立控制每支樁」的本次驗收先涵蓋既有已支援流程�
 | MS-14 | 既有 M1、協定與單樁邏輯測試保留並回歸 |
 
 交易、ChargingProfile、完整 MeterValues 與雙槍均流尚未實作，不納入本次完成宣告；未來須維持本規格的每樁獨立性與 CSMS 邊界。
+
+控制台視覺與右側設定 Drawer 規格見 [Simulator Console](SIMULATOR_CONSOLE.md)，仍沿用本文件的管理 API、停止後編輯與目標站固定規則。

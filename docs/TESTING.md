@@ -110,7 +110,7 @@ cargo test --workspace
 
 ## 控制台瀏覽器驗收
 
-`tests/console_smoke.cjs` 使用實際服務與暫存空設定，驗證 Site CRUD、站別篩選、建樁／編輯／複製、Runtime 啟停、polling 輸入保留、批次／log 頁和 360px 版面。測試會自動關閉本機服務與瀏覽器，不修改專案設定。
+`tests/console_smoke.cjs` 使用實際服務與暫存空設定，驗證 Site CRUD、站別篩選、建樁／編輯／複製、Runtime 啟停、polling 輸入保留、批次／log 頁、儀表板、場站樹、三分頁設定 Drawer、停止後編輯、未知量測呈現和 360px 版面（UI-01～UI-06）。測試會自動關閉本機服務與瀏覽器，不修改專案設定。
 
 需在環境另備 `playwright-core`、Chromium 及其共用函式庫；這不是產品依賴，不改 Cargo／前端依賴。可用 `PLAYWRIGHT_MODULE` 指定模組路徑、`CHROMIUM_PATH` 指定瀏覽器。需允許綁定本機 TCP 埠。
 
@@ -123,3 +123,5 @@ node tests/console_smoke.cjs
 Meter Engine、交易與 ChargingProfile 尚未整合，MS-11 真實功率加總與交易中的停止／恢復不列為本次已完成的端到端驗收。
 
 本次驗證已執行 Rust 格式／Clippy／全部測試，以及 Chromium 控制台驗收。執行環境的本機 socket 需額外開放；Chromium 使用環境既有的瀏覽器、playwright-core 與暫存共用函式庫，未新增產品依賴。
+
+可選擇設定 `DASHBOARD_SCREENSHOT_DIR` 輸出桌面儀表板、設定 Drawer 與手機 Drawer 的預覽截圖。截圖使用真實 API 狀態，量測缺席時保留未知。

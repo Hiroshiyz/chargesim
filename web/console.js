@@ -1,5 +1,5 @@
 'use strict';
-// 模擬器控制台：只顯示 API 回傳的狀態，不在瀏覽器計算或猜測。規格見 docs/UI_SPEC.md。
+// 模擬器控制台：只顯示 API 回傳的狀態，不在瀏覽器計算或猜測。規格見 docs/features/SIMULATOR_CONSOLE.md。
 const STATUS = {
   Available: ['可使用', 'green'], Preparing: ['已插槍', 'yellow'], Charging: ['充電中', 'blue'],
   SuspendedEV: ['車輛暫停', 'yellow'], SuspendedEVSE: ['樁端暫停', 'yellow'], Finishing: ['請拔槍', 'yellow'],
@@ -16,14 +16,39 @@ const NO_RESPONSE = '模擬器沒有回應，畫面是最後一次取得的狀�
 const $ = (id) => document.getElementById(id);
 const state = { sites: [], site: null, createSite: null, editing: null, editSite: null, chargers: [], logs: [], selected: null, page: 'chargers', tab: 'control', stale: false };
 const openLogs = new Set();
+const expandedSites = new Set();
+let treeSite = null;
+let savingSettings = false;
 const drawn = new Map();
 let latest = 0;
 
 function element(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props);
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key.startsWith('aria-') || key.startsWith('data-')) node.setAttribute(key, value);
+    else node[key] = value;
+  }
   node.append(...children);
   return node;
 }
+
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(svg.namespaceURI, 'use');
+  use.setAttribute('href', `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+function selectSite(id, charger = null) {
+  state.site = id; state.selected = charger; state.logs = [];
+  $('logCharger').value = '';
+  refresh();
+}
+
+function shortId(id) { return id.match(/CP\d+$/)?.[0] ?? id; }
 
 function button(key, label, onclick, { disabled = false, className = '', pressed } = {}) {
   const node = element('button', { type: 'button', textContent: label, onclick, disabled, className });
@@ -90,7 +115,7 @@ const currentChargers = () => state.chargers.filter((c) => !state.site || c.site
 
 function logTarget() {
   if (state.page === 'logs') return $('logCharger').value;
-  return state.page === 'chargers' && state.tab === 'messages' ? state.selected : null;
+  return state.selected;
 }
 
 async function refresh() {
@@ -129,20 +154,49 @@ function connection(c) {
   return c.network ? ['連線中', 'yellow'] : ['模擬斷線', 'red'];
 }
 
-const badge = ([label, color]) => element('span', { className: color, textContent: `● ${label}` });
+const badge = ([label, color]) => element('span', { className: `badge ${color}` },
+  element('span', { className: 'dot' }), label);
 const statusText = (status) => [`${STATUS[status][0]} ${status}`, STATUS[status][1]];
 const info = (pairs) => element('dl', { className: 'info' }, ...pairs.map(([name, value]) =>
   element('div', {}, element('dt', { textContent: name }), element('dd', {}, value))));
 
 function listItem(c) {
-  const node = button(c.id, '', () => { state.selected = c.id; refresh(); },
+  const node = button(c.id, '', () => { state.page = 'chargers'; selectSite(c.site_id, c.id); },
     { className: 'device', pressed: c.id === state.selected });
-  node.append(
-    element('div', { className: 'row' }, element('b', { textContent: c.id }), badge(connection(c))),
-    element('small', { textContent: `${c.site_id} · ${c.kind} ${c.max_power_kw} kW · 註冊：${REGISTRATION[c.registration]}` }),
-    element('small', {}, ...c.connectors.map((status, i) =>
-      element('span', { className: STATUS[status][1], textContent: `${i + 1} 號槍 ${STATUS[status][0]}　` }))));
+  node.title = `${c.id} · ${connection(c)[0]} · ${REGISTRATION[c.registration]}`;
+  node.append(element('span', { className: `dot ${connection(c)[1]}` }),
+    element('span', { textContent: shortId(c.id) }), element('small', { textContent: c.kind }));
   return node;
+}
+
+function renderTree() {
+  if (treeSite !== state.site) {
+    expandedSites.clear();
+    if (state.site) expandedSites.add(state.site);
+    treeSite = state.site;
+  }
+  const query = $('search').value.trim().toLowerCase();
+  draw('list', [state.sites.map((s) => [s.id, s.name]), state.chargers, state.selected, state.stale, [...expandedSites], query], () => {
+    if (!state.sites.length) return [element('p', { className: 'notice', textContent: '尚無場站，點選上方 ＋ 開始。' })];
+    return state.sites.map((site) => {
+      const devices = state.chargers.filter((c) => c.site_id === site.id);
+      const siteMatches = `${site.id} ${site.name}`.toLowerCase().includes(query);
+      const visible = devices.filter((c) => siteMatches || matches(c));
+      const expanded = expandedSites.has(site.id) || Boolean(query && visible.length);
+      const toggle = button(`toggle-${site.id}`, expanded ? '⌄' : '›', () => {
+        if (expandedSites.has(site.id)) expandedSites.delete(site.id); else expandedSites.add(site.id);
+        renderTree();
+      }, { className: 'icon-button site-toggle' });
+      toggle.setAttribute('aria-label', `${expanded ? '收合' : '展開'} ${site.name}`);
+      toggle.setAttribute('aria-expanded', expanded);
+      const label = button(`site-${site.id}`, '', () => { state.page = 'chargers'; selectSite(site.id); }, { className: 'site-name' });
+      label.title = site.id;
+      label.append(icon('building'), element('span', { className: 'name', textContent: site.name }),
+        element('span', { className: 'count', textContent: String(devices.length).padStart(2, '0') }));
+      const children = expanded ? [element('div', { className: 'tree-devices' }, ...visible.map(listItem))] : [];
+      return element('section', { className: 'site-tree' }, element('div', { className: 'site-row' }, toggle, label), ...children);
+    });
+  });
 }
 
 function matches(c) {
@@ -150,23 +204,45 @@ function matches(c) {
   return text.toLowerCase().includes($('search').value.trim().toLowerCase());
 }
 
-// 一支槍的面板；actions 的每一項是 [命令, 按鈕文字, 是否可用]。
+// 一支槍的即時面板；目前無功率／SoC／電量快照，不用額定功率填入量測值。
 function connectorBox(c, status, number, actions) {
   const path = `${pathOf(c.id)}/connectors/${number}`;
-  return element('div', { className: 'box' },
-    element('div', { className: 'row' },
-      element('h3', { textContent: `${number} 號槍 · ${c.connector_type}` }), badge(statusText(status))),
-    element('div', { className: 'actions' }, ...actions.map(([command, label, enabled]) =>
-      button(`${path}/${command}`, label, () => run('POST', `${path}/${command}`), { disabled: !enabled || c.runtime !== 'running' }))));
+  const gauge = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  gauge.setAttribute('viewBox', '0 0 220 130');
+  gauge.setAttribute('aria-hidden', 'true');
+  const arc = document.createElementNS(gauge.namespaceURI, 'path');
+  arc.setAttribute('d', 'M 20 110 A 90 90 0 0 1 200 110');
+  arc.setAttribute('class', 'gauge-track');
+  gauge.append(arc);
+  return element('article', { className: 'connector-card' },
+    element('div', { className: 'connector-title' }, `CONNECTOR ${String(number).padStart(2, '0')}`, icon('bolt')),
+    element('div', { className: 'gauge' }, gauge, element('div', { className: 'gauge-value' },
+      element('strong', { textContent: '—' }), element('small', { textContent: `kW · 整樁額定 ${c.max_power_kw} kW` }))),
+    element('div', { className: `connector-status ${state.stale ? 'gray' : STATUS[status][1]}`, textContent: state.stale ? '狀態未知' : `${status.toUpperCase()} · ${STATUS[status][0]}` }),
+    element('div', { className: 'metric-row' }, 'Vehicle SOC', element('strong', { textContent: '—' })),
+    element('div', { className: 'soc-track' }),
+    element('div', { className: 'metric-row' }, '已充電量', element('strong', { textContent: '— kWh' })),
+    element('div', { className: 'metric-caption', textContent: '功率、SoC 與電量尚未提供' }),
+    element('div', { className: 'connector-controls' }, ...actions.map(([command, label, enabled]) =>
+      button(`${path}/${command}`, label, () => run('POST', `${path}/${command}`), { disabled: !enabled || state.stale || c.runtime !== 'running' }))));
+}
+
+function powerPanel(c) {
+  return element('section', { className: 'power-panel', 'aria-label': '即時輸出功率' },
+    element('div', { className: 'row' }, element('h3', { textContent: '即時輸出功率' }), element('small', { textContent: 'LAST 60 SEC' })),
+    element('div', { className: 'chart-empty' }, element('strong', { textContent: '等待功率量測' }),
+      element('small', { textContent: '引擎尚未提供 MeterValues，暫無歷史曲線' })),
+    element('div', { className: 'chart-axis' }, element('span', { textContent: '−60 s' }), element('span', { textContent: '現在' })),
+    element('div', { className: 'chart-legend' }, ...c.connectors.map((_, i) =>
+      element('span', { className: i % 2 ? 'blue' : 'green' }, element('span', { className: 'dot' }), `Connector ${i + 1}`))));
 }
 
 const tabs = {
   control: (c) => [
-    ...c.connectors.map((status, i) => connectorBox(c, status, i + 1, [
-      ['plug', '插槍', status === 'Available'],
-      ['unplug', '拔槍', status === 'Preparing'],
-    ])),
-    element('p', { className: 'notice', textContent: '啟動與停止充電在 M2 加入。' }),
+    element('div', { className: 'connector-grid' }, ...c.connectors.map((status, i) => connectorBox(c, status, i + 1, [
+      ['plug', '插槍', status === 'Available'], ['unplug', '拔槍', status === 'Preparing'],
+    ]))),
+    powerPanel(c),
   ],
   info: (c) => [info([
     ['所屬場站', c.site_id], ['Runtime', c.runtime], ['連線網址', c.url], ['類型', c.kind], ['額定功率', `${c.max_power_kw} kW`], ['接頭', c.connector_type],
@@ -191,23 +267,30 @@ const tabs = {
 };
 
 function detail(c) {
-  if (!c) return [element('p', { className: 'muted', textContent: '沒有選取充電樁。' })];
+  if (!c) return [element('div', { className: 'empty-detail' }, icon('server'),
+    element('h2', { textContent: '選取一支充電樁' }), element('p', { textContent: '從左側場站選擇設備，或建立新的模擬充電樁。' }))];
   const path = pathOf(c.id);
+  const site = state.sites.find((s) => s.id === c.site_id);
+  const settings = button('edit', '設備設定', () => openCreate(c, true), { className: 'quiet', disabled: state.stale });
+  settings.prepend(icon('settings'), ' ');
   return [
-    element('div', { className: 'row' }, element('h2', { textContent: c.id }), badge(connection(c))),
-    element('small', { textContent: `${c.kind} ${c.max_power_kw} kW · BootNotification：${REGISTRATION[c.registration]}` }),
-    element('div', { className: 'actions' },
-      c.runtime === 'running' ? button('stop', '停止 Runtime', () => run('POST', `${path}/stop`))
-        : button('start', '啟動 Runtime', () => run('POST', `${path}/start`)),
-      button('edit', '編輯設備', () => openCreate(c, true), { disabled: c.runtime !== 'stopped' }),
-      c.network ? button('network', '模擬斷線', () => run('POST', `${path}/disconnect`), { disabled: c.runtime !== 'running' })
-                : button('network', '恢復連線', () => run('POST', `${path}/connect`), { disabled: c.runtime !== 'running' }),
-      button('copy', '複製', () => openCreate(c)),
-      button('delete', '刪除', () => {
-        if (confirm(`從模擬器移除 ${c.id}？CSMS 上的資料不會被刪除。`)) run('DELETE', path);
-      }, { className: 'danger' })),
-    element('div', { className: 'actions' }, ...Object.entries(TABS).map(([tab, label]) =>
-      button(`tab-${tab}`, label, () => { state.tab = tab; state.logs = []; refresh(); }, { pressed: tab === state.tab }))),
+    element('div', { className: 'device-header' },
+      element('div', { className: 'device-heading' }, element('h2', { textContent: c.id }),
+        element('small', { textContent: `${site?.name ?? c.site_id} · ${c.kind} ${c.max_power_kw} kW · ${c.configured_connectors} Connectors · OCPP 1.6J` })),
+      badge(connection(c))),
+    element('div', { className: 'device-subline' },
+      element('span', { textContent: `註冊：${REGISTRATION[c.registration]}` }),
+      element('span', { textContent: `設備：${{ running: '運行中', stopped: '已停止', stopping: '關閉中', failed: '異常' }[c.runtime]}` })),
+    element('div', { className: 'detail-toolbar' },
+    element('div', { className: 'device-actions actions' }, settings,
+      c.runtime === 'running' ? button('stop', '停止 Runtime', () => run('POST', `${path}/stop`), { disabled: state.stale })
+        : button('start', '啟動 Runtime', () => run('POST', `${path}/start`), { disabled: state.stale || c.runtime === 'stopping' }),
+      c.network ? button('network', '模擬斷線', () => run('POST', `${path}/disconnect`), { disabled: state.stale || c.runtime !== 'running' })
+        : button('network', '恢復連線', () => run('POST', `${path}/connect`), { disabled: state.stale || c.runtime !== 'running' }),
+      button('copy', '複製', () => openCreate(c), { disabled: state.stale }),
+      button('delete', '刪除', () => { if (confirm(`從模擬器移除 ${c.id}？CSMS 上的資料不會被刪除。`)) run('DELETE', path); }, { className: 'danger', disabled: state.stale })),
+    element('div', { className: 'detail-tabs' }, ...Object.entries(TABS).map(([tab, label]) =>
+      button(`tab-${tab}`, label, () => { state.tab = tab; refresh(); }, { pressed: tab === state.tab })))),
     ...tabs[state.tab](c),
   ];
 }
@@ -240,38 +323,62 @@ function renderLogs() {
   draw('logs', logs, () => logRows(logs));
 }
 
+function renderLiveLogs() {
+  $('consoleContext').textContent = state.selected ?? '尚未選取設備';
+  $('consoleLive').textContent = state.stale ? '● PAUSED' : '● LIVE';
+  $('consoleLive').className = `console-live ${state.stale ? 'yellow' : ''}`;
+  $('liveConsole').hidden = state.page === 'logs';
+  const logs = state.selected ? state.logs.filter((log) => log.charger_id === state.selected).slice(0, 6) : [];
+  draw('liveLogs', logs, () => logs.length ? logs.map((log) => {
+    const time = new Date(log.time).toLocaleTimeString('zh-TW', { hour12: false });
+    const summary = element('summary', {}, element('span', { className: 'log-time', textContent: time }),
+      element('span', { className: log.direction === 'TX' ? 'blue' : 'green', textContent: log.direction }),
+      element('span', { textContent: log.action ?? log.kind }),
+      element('span', { className: 'log-meta', textContent: `${log.kind} · ${log.elapsed_ms === null ? shortId(log.charger_id) : `${log.elapsed_ms} ms`}` }));
+    summary.dataset.key = `live-${log.sequence}`;
+    const row = element('details', { open: openLogs.has(log.sequence) }, summary,
+      element('pre', { textContent: JSON.stringify(log.payload, null, 2) }));
+    row.ontoggle = () => row.open ? openLogs.add(log.sequence) : openLogs.delete(log.sequence);
+    return row;
+  }) : [element('p', { className: 'notice', textContent: '等待選取設備的 OCPP 訊息…' })]);
+}
+
 function render() {
   const { page, stale } = state;
   const chargers = currentChargers();
-  draw('siteSelect', [state.sites.map((s) => [s.id, s.name]), state.site], () => [
-    new Option('全部場站', '', false, !state.site),
-    ...state.sites.map((s) => new Option(`${s.name} (${s.id})`, s.id, false, s.id === state.site)),
-  ]);
-  $('add').disabled = !state.site || stale;
   if (!chargers.some((c) => c.id === state.selected)) state.selected = chargers[0]?.id ?? null;
+  draw('siteSelect', [state.sites.map((s) => [s.id, s.name]), state.site], () => [new Option('全部場站', '', false, !state.site),
+    ...state.sites.map((s) => new Option(s.name, s.id, false, s.id === state.site))]);
+  $('add').disabled = !state.site || stale;
+  $('engineStatus').textContent = stale ? 'Connection lost' : 'Engine running';
+  $('engine').dataset.stale = stale;
+  $('batchScope').textContent = state.site ? `僅操作 ${state.sites.find((s) => s.id === state.site)?.name ?? state.site} 的設備。` : '請先在左側選擇一個場站。';
+  for (const id of ['startAll', 'stopAll', 'offAll', 'onAll']) $(id).disabled = !state.site || stale;
   document.querySelectorAll('[data-view]').forEach((view) => { view.hidden = view.dataset.view !== page; });
   document.querySelectorAll('[data-page]').forEach((item) => {
     item.setAttribute('aria-current', item.dataset.page === page ? 'page' : 'false');
     if (item.dataset.page === page) $('heading').textContent = item.textContent;
   });
-  const connectors = chargers.flatMap((c) => c.connectors);
+  $('viewScope').textContent = state.site ? state.sites.find((s) => s.id === state.site)?.id ?? '' : 'ALL STATIONS';
+  const activeConnectors = state.chargers.filter((c) => c.runtime === 'running').flatMap((c) => c.connectors);
   const stats = [
-    ['充電樁', chargers.length],
-    ['已連線', stale ? '—' : chargers.filter((c) => c.connected).length],
-    ['已插槍', connectors.filter((s) => s === 'Preparing').length],
-    ['故障槍口', connectors.filter((s) => s === 'Faulted').length],
-    ['總輸出功率', '尚未提供'],
+    ['pin', '模擬場站', String(state.sites.length).padStart(2, '0'), '全服務邏輯分組'],
+    ['server', '充電樁', String(state.chargers.length).padStart(2, '0'), `${state.chargers.filter((c) => c.connected).length} 已連線 / 上限 50 支`],
+    ['bolt', '充電中槍口', stale ? '—' : String(activeConnectors.filter((status) => status === 'Charging').length).padStart(2, '0'), '依設備真實狀態'],
+    ['activity', '總輸出功率', '— kW', '尚未提供量測'],
   ];
-  draw('stats', stats, () => stats.map(([name, value]) =>
-    element('div', {}, element('small', { textContent: name }), element('b', { textContent: value }))));
+  draw('stats', stats, () => stats.map(([name, label, value, note]) => element('div', { className: 'stat' }, icon(name),
+    element('span', { className: 'stat-label', textContent: label }), element('strong', { className: 'stat-value', textContent: value }),
+    element('p', { className: 'stat-note', textContent: note }))));
+  renderTree();
   if (page === 'logs') renderLogs();
   if (page === 'sites') renderSites();
-  if (page !== 'chargers') return;
-  const visible = chargers.filter(matches);
-  draw('list', [visible, state.selected, stale], () => visible.length ? visible.map(listItem)
-    : [element('p', { className: 'muted', textContent: '沒有符合的充電樁。' })]);
-  const current = chargers.find((c) => c.id === state.selected);
-  draw('detail', [current, state.tab, state.logs, stale], () => detail(current));
+  if (page === 'chargers') {
+    const current = chargers.find((c) => c.id === state.selected);
+    draw('detail', [current, state.tab, state.logs, stale, state.sites.map((s) => [s.id, s.name])], () => detail(current));
+  }
+  renderLiveLogs();
+  syncSettings();
 }
 
 function fill(values) {
@@ -285,14 +392,48 @@ function openCreate(source, editing = false) {
   state.createSite = state.site;
   $('createForm').reset();
   fill(source ? { ...specOf(source), kind: source.kind } : DEFAULTS.DC);
-  $('createTitle').textContent = editing ? `編輯 ${source.id}` : `新增至 ${state.site}`;
+  $('createTitle').textContent = editing ? '設備設定' : '新增充電樁';
+  $('drawerSubtitle').textContent = editing ? source.id : `建立至 ${state.sites.find((s) => s.id === state.createSite)?.name ?? state.createSite}`;
   $('countField').hidden = editing;
   $('createForm').elements.count.disabled = editing;
-  $('connectionFields').hidden = !editing;
   $('createForm').elements.csms_url.disabled = !editing;
   $('createForm').elements.heartbeat_interval.disabled = !editing;
+  $('ocppCreateHint').hidden = editing;
   $('createError').hidden = true;
+  selectSettingsTab('hardware');
+  renderConnectorSpecs();
   $('create').showModal();
+  syncSettings();
+}
+
+function selectSettingsTab(tab) {
+  document.querySelectorAll('[data-settings-tab]').forEach((node) => {
+    node.setAttribute('aria-selected', node.dataset.settingsTab === tab);
+    node.tabIndex = node.dataset.settingsTab === tab ? 0 : -1;
+  });
+  document.querySelectorAll('[data-settings-panel]').forEach((node) => { node.hidden = node.dataset.settingsPanel !== tab; });
+}
+
+function syncSettings() {
+  if (!$('create').open) return;
+  const charger = state.editing ? state.chargers.find((c) => c.id === state.editing) : null;
+  const locked = Boolean(state.editing && (!charger || charger.runtime !== 'stopped'));
+  $('hardwareFields').disabled = locked || state.stale;
+  $('ocppFields').disabled = locked || !state.editing || state.stale;
+  $('submit').disabled = savingSettings || locked || state.stale;
+  $('submit').textContent = savingSettings ? '儲存中…' : state.editing ? '儲存設定' : '建立設備';
+  $('editWarning').hidden = !locked;
+  $('editWarning').textContent = charger ? '設備運行中。請先停止設備，再修改硬體規格與 OCPP 設定。' : '這支設備已被移除，無法儲存設定。';
+  $('drawerStop').hidden = !charger || charger.runtime !== 'running';
+  $('drawerStop').disabled = state.stale;
+}
+
+function renderConnectorSpecs() {
+  const count = Math.min(10, Math.max(0, Number($('createForm').elements.connectors.value) || 0));
+  draw('connectorSpecs', count, () => Array.from({ length: count }, (_, i) => element('div', { className: 'connector-spec' },
+    element('h3', { textContent: `CONNECTOR ${String(i + 1).padStart(2, '0')}` }), info([
+      ['最大電壓 (V)', '尚未提供'], ['最大電流 (A)', '尚未提供'],
+    ]))));
 }
 
 function specOf(c) {
@@ -307,7 +448,8 @@ $('createForm').onsubmit = async (event) => {
   for (const name of ['count', 'connectors', 'max_power_kw', 'heartbeat_interval']) {
     if (name in spec) spec[name] = Number(spec[name]);
   }
-  $('submit').disabled = true;
+  savingSettings = true;
+  syncSettings();
   try {
     if (state.editing) {
       await request('PATCH', pathOf(state.editing), spec);
@@ -324,10 +466,29 @@ $('createForm').onsubmit = async (event) => {
     $('createError').textContent = error.message;
     $('createError').hidden = false;
   } finally {
-    $('submit').disabled = false;
+    savingSettings = false;
+    syncSettings();
   }
 };
-$('createForm').elements.kind.onchange = (event) => fill(DEFAULTS[event.target.value]);
+$('createForm').elements.kind.onchange = (event) => { fill(DEFAULTS[event.target.value]); renderConnectorSpecs(); };
+$('createForm').elements.connectors.oninput = renderConnectorSpecs;
+$('createForm').addEventListener('invalid', (event) => {
+  const panel = event.target.closest('[data-settings-panel]');
+  if (panel) selectSettingsTab(panel.dataset.settingsPanel);
+}, true);
+document.querySelectorAll('[data-settings-tab]').forEach((tab, index, tabs) => {
+  tab.onclick = () => selectSettingsTab(tab.dataset.settingsTab);
+  tab.onkeydown = (event) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1, Home: -index, End: tabs.length - 1 - index }[event.key];
+    if (step === undefined) return;
+    event.preventDefault();
+    const next = tabs[(index + step + tabs.length) % tabs.length];
+    selectSettingsTab(next.dataset.settingsTab);
+    next.focus();
+  };
+});
+$('drawerStop').onclick = () => run('POST', `${pathOf(state.editing)}/stop`);
+$('closeDrawer').onclick = () => $('create').close();
 $('add').onclick = () => openCreate();
 $('cancel').onclick = () => $('create').close();
 $('search').oninput = render;
@@ -372,10 +533,7 @@ function openSite(site) {
   $('siteDialog').showModal();
 }
 
-$('siteSelect').onchange = (event) => {
-  state.site = event.target.value; state.selected = null; state.logs = [];
-  $('logCharger').value = ''; refresh();
-};
+$('siteSelect').onchange = (event) => selectSite(event.target.value);
 $('addSite').onclick = () => openSite();
 $('cancelSite').onclick = () => $('siteDialog').close();
 $('siteForm').onsubmit = async (event) => {
